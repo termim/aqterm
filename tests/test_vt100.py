@@ -1,3 +1,5 @@
+import random
+
 import pytest
 
 from aqterm.vt100 import Terminal
@@ -137,3 +139,340 @@ def test_split_input_equals_single_write(data):
 def test_split_utf8_is_displayed(term):
     write_bytewise(term, '\u00e9\u20ac'.encode())
     assert row_text(term) == '\u00e9\u20ac'
+
+
+# Invalid UTF-8
+
+def test_interrupted_character_keeps_escape_sequence(term, feed):
+    feed(term, b'\xc3\x1b[31mX')
+    assert row_text(term) == '?X'
+    assert foreground(cell_attr(term, 0, 1)) == 1
+
+
+def test_interrupted_character_keeps_carriage_return(term, feed):
+    feed(term, b'a\xe2\r\nb')
+    assert row_text(term, 0) == 'a?'
+    assert row_text(term, 1) == 'b'
+
+
+@pytest.mark.parametrize('data', [b'\xc3\xc3\xa9', b'\xe2\x82\xc3\xa9'])
+def test_interrupted_character_keeps_next_character(term, feed, data):
+    feed(term, data)
+    assert row_text(term) == '?\u00e9'
+
+
+def test_reset_keeps_partial_character(term):
+    term.write(b'\x1bc\xc3')
+    term.write(b'\xa9')
+    assert row_text(term) == '\u00e9'
+
+
+# Tab stops
+
+def test_hts_adds_stop_used_by_ht(term):
+    term.write(b'\x1b[1;4H\x1bH\r\t')
+    assert term.cx == 3
+
+
+def test_tbc_removes_current_stop(term):
+    term.write(b'\x1b[1;9H\x1b[g\r\t')
+    assert term.cx == 16
+
+
+def test_ht_after_clearing_first_stop(term):
+    term.write(b'\x1b[g\t')
+    assert term.cx == 8
+
+
+def test_tbc_all_moves_ht_to_last_column(term):
+    term.write(b'\x1b[3g\t')
+    assert term.cx == 79
+
+
+def test_hts_after_full_line_stores_last_column(term):
+    term.write(b'x' * 80 + b'\x1bH')
+    assert max(term.tab_stops) == 79
+
+
+@pytest.mark.parametrize('column, sequence, expected', [
+    (16, b'\x1b[Z', 8),
+    (10, b'\x1b[Z', 8),
+    (10, b'\x1b[2Z', 0),
+    (10, b'\x1b[5Z', 0),
+    (0, b'\x1b[Z', 0),
+    (0, b'\x1b[2I', 16),
+    (70, b'\x1b[5I', 79),
+])
+def test_tab_movement(term, column, sequence, expected):
+    term.write(b'\x1b[1;%dH' % (column + 1) + sequence)
+    assert term.cx == expected
+
+
+# Malformed and private sequences
+
+@pytest.mark.parametrize('sequence', [
+    b'\x1b[;m', b'\x1b[38;5m', b'\x1b[48;5m', b'\x1b[38m', b'\x1b[38;5;m',
+    b'\x1b[u', b'\x1b[x', b'\x1b[;x',
+])
+def test_malformed_sequence_does_not_raise(term, sequence):
+    term.write(sequence + b'ok')
+    assert row_text(term) == 'ok'
+
+
+def test_restore_without_save_goes_home(term):
+    term.write(b'\x1b[5;5H\x1b[u')
+    assert (term.cy, term.cx) == (0, 0)
+
+
+def test_save_and_restore_cursor(term):
+    term.write(b'\x1b[5;6H\x1b[s\x1b[H\x1b[u')
+    assert (term.cy, term.cx) == (4, 5)
+
+
+def test_parameters_request_without_number(term):
+    term.write(b'\x1b[x')
+    assert term.read() == b'\x1b[2;1;1;112;112;1;0x'
+
+
+def test_sgr_256_colors(term):
+    term.write(b'\x1b[38;5;196m')
+    assert foreground(term.attr) == 196
+    term.write(b'\x1b[48;5;17m')
+    assert term.attr & 0xff == 17
+
+
+@pytest.mark.parametrize('sequence', [b'\x1b[1;4:3m', b'\x1b[1;38:5:196m'])
+def test_sgr_skips_subparameters(term, sequence):
+    term.write(sequence)
+    assert term.attr == constants.DEFAULTSGR | constants.SGR1
+
+
+def test_sgr_empty_parameter_resets(term):
+    term.write(b'\x1b[1;4m\x1b[;7m')
+    assert term.attr == constants.DEFAULTSGR | constants.SGR7
+
+
+@pytest.mark.parametrize('sequence', [b'\x1b[?4m', b'\x1b[?1;2m', b'\x1b[>4;1m'])
+def test_private_sgr_is_ignored(term, sequence):
+    term.write(sequence)
+    assert term.attr == constants.DEFAULTSGR
+
+
+@pytest.mark.parametrize('sequence', [
+    b'\x1b[?1r', b'\x1b[?1;1;0S', b'\x1b[?2A', b'\x1b[?u', b'\x1b[=1u', b'\x1b[<u',
+    b'\x1b[?2J',
+])
+def test_private_sequence_changes_nothing(term, sequence):
+    term.write(b'text\x1b[5;20r\x1b[8;9H')
+    term.write(sequence)
+    assert (term.cy, term.cx) == (7, 8)
+    assert (term.scroll_area_y0, term.scroll_area_y1) == (4, 20)
+    assert row_text(term) == 'text'
+
+
+def test_private_scp_does_not_save_cursor(term):
+    term.write(b'\x1b[3;4H\x1b[s\x1b[8;9H\x1b[?1s\x1b[u')
+    assert (term.cy, term.cx) == (2, 3)
+
+
+def test_private_modes_and_reports_still_work(term):
+    term.write(b'\x1b[?1h')
+    assert term.vt100_mode_cursorkey
+    term.write(b'\x1b[?1l')
+    assert not term.vt100_mode_cursorkey
+    term.write(b'\x1b[?6n')
+    assert term.read() == b'\x1b[?1;1R'
+
+
+# Screen limits
+
+def assert_buffer_sizes(term):
+    for buffer in term.screen + term.screen2:
+        assert len(buffer) == term.w * term.h
+
+
+@pytest.mark.parametrize('sequence', [
+    b'\x1b[24;255f', b'\x1b[24;255H', b'\x1b[24;1H\x1b[255G', b'\x1b[24;1H\x1b[255`',
+    b'\x1b[48;255f',
+])
+def test_absolute_column_is_clamped(term, sequence):
+    term.write(sequence)
+    assert (term.cy, term.cx) == (23, 79)
+    term.write(b'ab')
+    assert_buffer_sizes(term)
+
+
+@pytest.mark.parametrize('sequence', [b'\x1b[1K', b'\x1b[1J'])
+def test_erase_to_cursor_after_full_last_line(term, sequence):
+    term.write(b'\x1b[24;1H' + b'x' * 80 + sequence)
+    assert_buffer_sizes(term)
+    assert row_text(term, 23) == ''
+
+
+def test_next_character_after_full_line_wraps(term):
+    term.write(b'x' * 80)
+    assert term.cx == 80
+    term.write(b'y')
+    assert row_text(term, 1) == 'y'
+
+
+@pytest.mark.parametrize('save, restore', [(b'\x1b7', b'\x1b8'), (b'\x1b[s', b'\x1b[u')])
+def test_restore_after_shrinking(term, save, restore):
+    term.write(b'\x1b[24;70H' + save)
+    term.set_size(40, 10)
+    term.write(restore)
+    assert (term.cy, term.cx) == (9, 39)
+    term.write(b'ab')
+    assert_buffer_sizes(term)
+
+
+@pytest.mark.parametrize('save, restore', [(b'\x1b7', b'\x1b8'), (b'\x1b[s', b'\x1b[u')])
+def test_restore_keeps_pending_wrap(term, save, restore):
+    term.write(b'x' * 80 + save + b'\x1b[H' + restore + b'y')
+    assert row_text(term, 1) == 'y'
+
+
+def test_random_sequences_keep_buffers_intact():
+    rng = random.Random(20261224)
+    term = Terminal(20, 8)
+    finals = '@ABCDEFGHIJKLMPSTWXZ`abcdefghlmnrsux'
+    escapes = ['7', '8', 'D', 'E', 'H', 'M', 'N', 'Z', 'c', '=', '>', '#8', '(0', '(B', ')0']
+    modes = ['4', '20', '?1', '?3', '?6', '?7', '?40', '?47', '?67']
+
+    def params():
+        numbers = ['', '0', '1', '2', '5', '8', '20', '21', '38', '48', '255', '99999', '4:3']
+        return ';'.join(rng.choice(numbers) for _ in range(rng.randrange(5)))
+
+    def fragment():
+        kind = rng.randrange(6)
+        if kind == 0:
+            return ''.join(rng.choice('ab ~\u00e9\u4e2d') for _ in range(rng.randrange(1, 30)))
+        if kind == 1:
+            return rng.choice('\b\t\n\r\x0e\x0f\x18')
+        if kind == 2:
+            return '\x1b' + rng.choice(escapes)
+        if kind == 3:
+            return '\x1b[' + rng.choice(modes) + rng.choice('hl')
+        return '\x1b[' + rng.choice(['', '', '', '?', '=', '>']) + params() + rng.choice(finals)
+
+    for step in range(8000):
+        if step % 100 == 0:
+            term.set_size(rng.randrange(2, 30), rng.randrange(2, 12))
+        data = fragment().encode()
+        term.write(data[:rng.randrange(1, len(data) + 1)] if rng.random() < 0.1 else data)
+        assert_buffer_sizes(term)
+        assert 0 <= term.cx <= term.w and 0 <= term.cy < term.h
+    term.dump()
+
+
+# Movement around the scroll region (rows 10 to 20, counted from 1)
+
+@pytest.mark.parametrize('row, sequence, expected', [
+    # Below the region
+    (22, b'\n', 23), (24, b'\n', 24), (22, b'\x1b[B', 23), (22, b'\x1b[9B', 24),
+    (22, b'\x1b[9A', 13), (22, b'\x1b[20A', 10),
+    # Above the region
+    (3, b'\x1bM', 2), (1, b'\x1bM', 1), (3, b'\x1b[A', 2), (3, b'\x1b[9A', 1),
+    (3, b'\x1b[20B', 20), (9, b'\n', 10),
+    # Inside the region
+    (12, b'\x1b[9A', 10), (12, b'\x1b[20B', 20), (12, b'\n', 13), (12, b'\x1bM', 11),
+])
+def test_vertical_movement(term, row, sequence, expected):
+    term.write(b'\x1b[10;20r\x1b[%d;5H' % row + sequence)
+    assert term.cy + 1 == expected
+    assert term.dump()[0][2:] == (0, 0)
+
+
+def test_scrolling_at_region_margins(term):
+    term.write(b'\x1b[10;20r\x1b[20;1H\n')
+    assert (term.cy, term.dump()[0][2:]) == (19, (1, 0))
+    term.write(b'\x1b[10;1H\x1bM')
+    assert (term.cy, term.dump()[0][2:]) == (9, (0, 1))
+
+
+@pytest.mark.parametrize('start, expected', [
+    ((3, 5), (3, 4)), ((3, 1), (2, 80)),
+    ((12, 5), (12, 4)), ((12, 1), (11, 80)), ((10, 1), (10, 80)),
+])
+def test_backspace_around_scroll_region(term, start, expected):
+    term.write(b'\x1b[10;20r\x1b[%d;%dH\b' % start)
+    assert (term.cy + 1, term.cx + 1) == expected
+
+
+# Replies
+
+def test_replies_in_one_chunk_are_kept_in_order(term):
+    term.write(b'\x1b[5n\x1b[6n\x1b[c\x1b[x')
+    assert term.read() == b'\x1b[0n\x1b[1;1R\x1b[?1;2c\x1b[2;1;1;112;112;1;0x'
+    assert term.read() == b''
+
+
+@pytest.mark.parametrize('sequence', [b'\x1b[7n', b'\x1b[8n'])
+def test_text_status_requests_are_ignored(term, sequence):
+    term.write(sequence)
+    assert term.read() == b''
+
+
+@pytest.mark.parametrize('request_, reply', [
+    (b'\x1b[6n', b'\x1b[1;80R'), (b'\x1b[?6n', b'\x1b[?1;80R'),
+])
+def test_position_report_after_full_line(term, request_, reply):
+    term.write(b'x' * 80 + request_)
+    assert term.read() == reply
+
+
+def test_reset_keeps_pending_reply(term):
+    term.write(b'\x1b[5n\x1bc')
+    assert term.read() == b'\x1b[0n'
+
+
+# Keypad modes
+
+@pytest.mark.parametrize('sequence', [b'\x1b>', b'\x1b='])
+def test_keypad_mode_keeps_next_character(term, feed, sequence):
+    feed(term, sequence + b'ABC')
+    assert row_text(term) == 'ABC'
+
+
+# Long sequences and unsupported colors
+
+def test_true_color_sequence_is_not_displayed(term, feed):
+    feed(term, b'\x1b[38;2;255;255;255;48;2;255;255;255mX')
+    assert row_text(term) == 'X'
+
+
+@pytest.mark.parametrize('sequence', [
+    b'\x1b[38;2;1;4;7m', b'\x1b[48;2;1;4;7m', b'\x1b[38;2;1;4m', b'\x1b[38;2m',
+    b'\x1b[58;5;1m', b'\x1b[58;2;1;4;7m', b'\x1b[58;5m', b'\x1b[58m', b'\x1b[38;5;300m',
+])
+def test_unsupported_color_changes_nothing(term, sequence):
+    term.write(sequence)
+    assert term.attr == constants.DEFAULTSGR
+
+
+def test_attributes_after_unsupported_color_are_applied(term):
+    term.write(b'\x1b[38;2;1;4;7;1;58;5;4;38;5;196m')
+    assert term.attr & constants.SGR1
+    assert not term.attr & constants.SGR4
+    assert foreground(term.attr) == 196
+
+
+def test_overlong_sequence_is_discarded(term, feed, caplog):
+    caplog.set_level('DEBUG', logger='aqterm.vt100')
+    feed(term, b'\x1b[' + b'1;' * 300 + b'mok')
+    assert row_text(term) == 'ok'
+    assert term.attr == constants.DEFAULTSGR
+    assert len(caplog.records) == 1
+    assert '1;1' not in caplog.text
+
+
+def test_sequence_at_length_limit_is_applied(term, feed):
+    feed(term, b'\x1b[' + b'0' * 254 + b'1mok')
+    assert row_text(term) == 'ok'
+    assert term.attr & constants.SGR1
+
+
+@pytest.mark.parametrize('end', [b'\x18', b'\x1a', b'\x1b[0m'])
+def test_overlong_sequence_can_be_cancelled(term, feed, end):
+    feed(term, b'\x1b[' + b'1;' * 300 + end + b'123')
+    assert row_text(term) == '123'

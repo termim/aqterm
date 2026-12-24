@@ -108,9 +108,11 @@ class TerminalWidget(QtWidgets.QWidget):
 
     def on_dataReceived(self, data):
         self.terminal.write(data)
-        # Read terminal response
-        d = self.terminal.read()
-        logger.debug(f"{d=}")
+        # Send replies to requests, such as the cursor position, back to the host
+        reply = self.terminal.read()
+        if reply and self.session is not None:
+            logger.debug("Sending terminal reply: %d bytes", len(reply))
+            self.session.write(reply)
         dump = self.terminal.dump()
         (self._cursor_col, self._cursor_row, scroll_up, scroll_down), screen = dump
         if scroll_up:

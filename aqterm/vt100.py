@@ -9,12 +9,24 @@
 # http://shallowsky.com/blog/2011/Jan/18/
 
 import array
+import logging
+
 from . import constants
+
+logger = logging.getLogger(__name__)
 
 class Terminal(object):
     CHARACTERS = 0
     ATTRIBUTES = 1
     DEFAULTATTR = constants.SGR39 | constants.SGR49
+
+    # Longer sequences are discarded
+    MAX_SEQUENCE_LENGTH = 256
+
+    # CSI sequences starting with one of these prefixes have a private meaning. Only
+    # the functions listed here support them.
+    CSI_PRIVATE_PREFIXES = ('<', '=', '?')
+    CSI_PRIVATE_FUNCTIONS = ('h', 'l', 'n', 'c')
 
     def __init__(self, w, h):
         self.w = w
@@ -150,6 +162,13 @@ class Terminal(object):
             'k':'\x1b[23~',
             'l':'\x1b[24~',
         }
+        # UTF-8 decoder. A reset must not touch it: the rest of the chunk is
+        # already decoded and may end inside a character.
+        self.utf8_units_count = 0
+        self.utf8_units_received = 0
+        self.utf8_char = 0
+        # Replies for the host. A reset must not discard replies that are waiting.
+        self.vt100_out = ""
         self.reset_hard()
 
     # Reset functions
@@ -161,10 +180,6 @@ class Terminal(object):
         #       F:      Foreground
         #       B:      Background
         self.attr = constants.DEFAULTSGR
-        # UTF-8 decoder
-        self.utf8_units_count = 0
-        self.utf8_units_received = 0
-        self.utf8_char = 0
         # Key filter
         self.vt100_keyfilter_escape = False
         # Last char
@@ -174,8 +189,6 @@ class Terminal(object):
         self.vt100_parse_state = ""
         self.vt100_parse_func = ""
         self.vt100_parse_param = ""
-        # Buffers
-        self.vt100_out = ""
         # Invoke other resets
         self.reset_screen()
         self.reset_soft()
@@ -202,6 +215,9 @@ class Terminal(object):
         self.vt100_mode_cursor = True
         self.vt100_mode_alt_screen = False
         self.vt100_mode_backspace = False
+        # Init SCP state
+        self.vt100_saved_cx = 0
+        self.vt100_saved_cy = 0
         # Init DECSC state
         self.esc_DECSC()
         self.vt100_saved2 = self.vt100_saved
@@ -220,41 +236,38 @@ class Terminal(object):
         self.cx = 0
         self.cy = 0
         # Tab stops
-        self.tab_stops = range(0, self.w, 8)
+        self.tab_stops = list(range(0, self.w, 8))
 
     # UTF-8 functions
     def utf8_decode(self, d):
         o = ''
         for char in d:
             #char = ord(c)
-            if self.utf8_units_count != self.utf8_units_received:
-                self.utf8_units_received += 1
+            if self.utf8_units_count:
                 if (char & 0xc0) == 0x80:
                     self.utf8_char = (self.utf8_char << 6) | (char & 0x3f)
+                    self.utf8_units_received += 1
                     if self.utf8_units_count == self.utf8_units_received:
                         if self.utf8_char<0x10000:
                             o += chr(self.utf8_char)
                         self.utf8_units_count = self.utf8_units_received = 0
-                else:
-                    o += '?'
-                    while self.utf8_units_received:
-                        o += '?'
-                        self.utf8_units_received -= 1
-                    self.utf8_units_count = 0
+                    continue
+                # Interrupted sequence: report it, then process this byte normally
+                o += '?'
+                self.utf8_units_count = self.utf8_units_received = 0
+            if (char & 0x80) == 0x00:
+                o += chr(char)
+            elif (char & 0xe0) == 0xc0:
+                self.utf8_units_count = 1
+                self.utf8_char = char & 0x1f
+            elif (char & 0xf0) == 0xe0:
+                self.utf8_units_count = 2
+                self.utf8_char = char & 0x0f
+            elif (char & 0xf8) == 0xf0:
+                self.utf8_units_count = 3
+                self.utf8_char = char & 0x07
             else:
-                if (char & 0x80) == 0x00:
-                    o += chr(char)
-                elif (char & 0xe0) == 0xc0:
-                    self.utf8_units_count = 1
-                    self.utf8_char = char & 0x1f
-                elif (char & 0xf0) == 0xe0:
-                    self.utf8_units_count = 2
-                    self.utf8_char = char & 0x0f
-                elif (char & 0xf8) == 0xf0:
-                    self.utf8_units_count = 3
-                    self.utf8_char = char & 0x07
-                else:
-                    o += '?'
+                o += '?'
         return o
 
     def utf8_encode(self, d):
@@ -327,10 +340,14 @@ class Terminal(object):
         return wx, lx
 
     def cursor_up(self, n = 1):
-        self.cy = max(self.scroll_area_y0, self.cy - n)
+        # The top margin only stops a cursor that starts at or below it
+        top = self.scroll_area_y0 if self.cy >= self.scroll_area_y0 else 0
+        self.cy = max(top, self.cy - n)
 
     def cursor_down(self, n = 1):
-        self.cy = min(self.scroll_area_y1 - 1, self.cy + n)
+        # The bottom margin only stops a cursor that starts at or above it
+        bottom = self.scroll_area_y1 if self.cy < self.scroll_area_y1 else self.h
+        self.cy = min(bottom - 1, self.cy + n)
 
     def cursor_left(self, n = 1):
         self.cx = max(0, self.cx - n)
@@ -339,36 +356,40 @@ class Terminal(object):
         self.cx = min(self.w - 1, self.cx + n)
 
     def cursor_set_x(self, x):
-        self.cx = max(0, x)
+        self.cx = max(0, min(self.w - 1, x))
 
     def cursor_set_y(self, y):
-        oldcy = self.cy
         self.cy = max(0, min(self.h - 1, y))
 
     def cursor_set(self, y, x):
         self.cursor_set_x(x)
         self.cursor_set_y(y)
 
+    def cursor_restore(self, y, x):
+        # The screen may have been resized since the position was saved. A column equal
+        # to the width is valid: the next character wraps.
+        self.cx = x if x <= self.w else self.w - 1
+        self.cursor_set_y(y)
+
     # Dumb terminal
     def ctrl_BS(self):
-        delta_y, cx = divmod(self.cx - 1, self.w)
-        cy = max(self.scroll_area_y0, self.cy + delta_y)
-        self.cursor_set(cy, cx)
+        if self.cx > 0:
+            self.cursor_left()
+        else:
+            # Wrap back to the end of the previous line
+            self.cursor_up()
+            self.cursor_set_x(self.w - 1)
 
     def ctrl_HT(self, n = 1):
-        if n > 0 and self.cx >= self.w:
+        # Move n tab stops forward, or backward if n is negative
+        if n < 0:
+            stops = [x for x in self.tab_stops if x < self.cx]
+            self.cursor_set_x(stops[n] if -n <= len(stops) else 0)
             return
-        if n <= 0 and self.cx == 0:
+        if self.cx >= self.w:
             return
-        ts = 0
-        for i in range(len(self.tab_stops)):
-            if self.cx >= self.tab_stops[i]:
-                ts = i
-        ts += n
-        if ts < len(self.tab_stops) and ts >= 0:
-            self.cursor_set_x(self.tab_stops[ts])
-        else:
-            self.cursor_set_x(self.w - 1)
+        stops = [x for x in self.tab_stops if x > self.cx]
+        self.cursor_set_x(stops[n - 1] if n <= len(stops) else self.w - 1)
 
     def ctrl_LF(self):
         if self.vt100_mode_lfnewline:
@@ -413,7 +434,8 @@ class Terminal(object):
         self.poke(self.cy, self.cx,
             array.array('i', [ char ]),
             array.array('i', [ self.attr ]))
-        self.cursor_set_x(self.cx + 1)
+        # After the last column, cx equals the width: the next character wraps
+        self.cx += 1
 
     # VT100 CTRL, ESC, CSI handlers
     def vt100_charset_update(self):
@@ -540,8 +562,7 @@ class Terminal(object):
 
     def esc_DECRC(self):
         # Retore cursor
-        self.cx = self.vt100_saved['cx']
-        self.cy = self.vt100_saved['cy']
+        self.cursor_restore(self.vt100_saved['cy'], self.vt100_saved['cx'])
         self.attr = self.vt100_saved['attr']
         self.vt100_charset_g_sel = self.vt100_saved['charset_g_sel']
         self.vt100_charset_g = self.vt100_saved['charset_g'][:]
@@ -672,7 +693,7 @@ class Terminal(object):
         if p[0] == '0':
             self.clear(self.cy, self.cx, self.h, self.w)
         elif p[0] == '1':
-            self.clear(0, 0, self.cy + 1, self.cx + 1)
+            self.clear(0, 0, self.cy + 1, min(self.cx + 1, self.w))
         elif p[0] == '2':
             self.clear(0, 0, self.h, self.w)
 
@@ -682,7 +703,7 @@ class Terminal(object):
         if p[0] == '0':
             self.clear(self.cy, self.cx, self.cy + 1, self.w)
         elif p[0] == '1':
-            self.clear(self.cy, 0, self.cy + 1, self.cx + 1)
+            self.clear(self.cy, 0, self.cy + 1, min(self.cx + 1, self.w))
         elif p[0] == '2':
             self.clear(self.cy, 0, self.cy + 1, self.w)
 
@@ -716,20 +737,16 @@ class Terminal(object):
     def csi_CTC(self, p):
         # Cursor tabulation control
         p = self.vt100_parse_params(p, ['0'], False)
+        # After a full line, cx is one past the last column
+        cx = min(self.cx, self.w - 1)
         for m in p:
             if m == '0':
-                try:
-                    ts = self.tab_stops.index(self.cx)
-                except ValueError:
-                    tab_stops = self.tab_stops
-                    tab_stops.append(self.cx)
-                    tab_stops.sort()
-                    self.tab_stops = tab_stops
+                if cx not in self.tab_stops:
+                    self.tab_stops.append(cx)
+                    self.tab_stops.sort()
             elif m == '2':
-                try:
-                    self.tab_stops.remove(self.cx)
-                except ValueError:
-                    pass
+                if cx in self.tab_stops:
+                    self.tab_stops.remove(cx)
             elif m == '5':
                 self.tab_stops = [0]
 
@@ -742,7 +759,7 @@ class Terminal(object):
     def csi_CBT(self, p):
         # Cursor backward tabulation
         p = self.vt100_parse_params(p, [1])
-        self.ctrl_HT(1 - max(1, p[0]))
+        self.ctrl_HT(-max(1, p[0]))
 
     def csi_HPA(self, p):
         # Character position absolute
@@ -769,9 +786,9 @@ class Terminal(object):
         # Device attributes
         p = self.vt100_parse_params(p, ['0'], False)
         if p[0] == '0':
-            self.vt100_out = "\x1b[?1;2c"
+            self.vt100_out += "\x1b[?1;2c"
         elif p[0] == '>0' or p[0] == '>':
-            self.vt100_out = "\x1b[>0;184;0c"
+            self.vt100_out += "\x1b[>0;184;0c"
 
     def csi_VPA(self, p):
         # Line position absolute
@@ -804,12 +821,29 @@ class Terminal(object):
 
     def csi_SGR(self, p):
         # Select graphic rendition
-        p = self.vt100_parse_params(p, [0])
+        p = self.vt100_parse_params(p, [], False)
         if not p:
             self.attr = constants.DEFAULTSGR
+        # Only an empty parameter means 0. Others, such as "4:3", are not supported.
+        p = [int(m or 0) if m.isdigit() or not m else None for m in p]
         while p:
             m = p.pop(0)
-            if m == 0:
+            if m is None:
+                continue
+            if m in (38, 48, 58):
+                # Extended foreground, background, or underline color: 5;n or 2;r;g;b.
+                # Always skip the color numbers, so they do not act as attributes.
+                kind = p[0] if p else None
+                size = {5: 2, 2: 4}.get(kind, 0)
+                color, p = p[1:size], p[size:]
+                if not size or len(color) < size - 1:
+                    logger.debug("Ignored incomplete sequence: CSI m")
+                elif kind == 5 and color[0] is not None and color[0] <= 255:
+                    if m == 38:
+                        self.attr = (self.attr & (0xffff00ff ^ constants.SGR39)) | (color[0] << 8)
+                    elif m == 48:
+                        self.attr = (self.attr & (0xffffff00 ^ constants.SGR49)) | color[0]
+            elif m == 0:
                 # Reset
                 self.attr = constants.DEFAULTSGR
             elif m == 1:
@@ -836,19 +870,12 @@ class Terminal(object):
             elif m >= 30 and m <= 37:
                 # Foreground
                 self.attr = (self.attr & (0xffff00ff ^ constants.SGR39)) | ((m - 30) << 8)
-            elif m == 38 and p and p[0] == 5 and 0 <= p[1] <= 255:
-                self.attr = (self.attr & (0xffff00ff ^ constants.SGR39)) | (p[1] << 8)
-                p = p[2:]
             elif m == 39:
                 # Default fg color
                 self.attr |= constants.SGR39
             elif m >= 40 and m <= 47:
                 # Background
                 self.attr = (self.attr & (0xffffff00 ^ constants.SGR49)) | (m - 40)
-            elif m == 48 and p and p[0] == 5 and 0 <= p[1] <= 255:
-                # 255 Background Mode
-                self.attr = (self.attr & (0xffffff00 ^ constants.SGR49)) | p[1]
-                p = p[2:]
             elif m == 49:
                 # Default bg color
                 self.attr |= constants.SGR49
@@ -856,28 +883,23 @@ class Terminal(object):
     def csi_DSR(self, p):
         # Device status report
         p = self.vt100_parse_params(p, ['0'], False)
+        # After a full line, cx is one past the last column
+        x = min(self.cx + 1, self.w)
+        y = self.cy + 1
         if p[0] == '5':
-            self.vt100_out = "\x1b[0n"
+            self.vt100_out += "\x1b[0n"
         elif p[0] == '6':
-            x = self.cx + 1
-            y = self.cy + 1
-            self.vt100_out = '\x1b[%d;%dR' % (y, x)
-        elif p[0] == '7':
-            self.vt100_out = 'WebShell'
-        elif p[0] == '8':
-            self.vt100_out = '__version__'
+            self.vt100_out += '\x1b[%d;%dR' % (y, x)
         elif p[0] == '?6':
-            x = self.cx + 1
-            y = self.cy + 1
-            self.vt100_out = '\x1b[?%d;%dR' % (y, x)
+            self.vt100_out += '\x1b[?%d;%dR' % (y, x)
         elif p[0] == '?15':
-            self.vt100_out = '\x1b[?13n'
+            self.vt100_out += '\x1b[?13n'
         elif p[0] == '?25':
-            self.vt100_out = '\x1b[?20n'
+            self.vt100_out += '\x1b[?20n'
         elif p[0] == '?26':
-            self.vt100_out = '\x1b[?27;1n'
+            self.vt100_out += '\x1b[?27;1n'
         elif p[0] == '?53':
-            self.vt100_out = '\x1b[?53n'
+            self.vt100_out += '\x1b[?53n'
 
     def csi_DECSTBM(self, p):
         # Set top and bottom margins
@@ -895,16 +917,17 @@ class Terminal(object):
 
     def csi_RCP(self, p):
         # Restore cursor position
-        self.cx = self.vt100_saved_cx
-        self.cy = self.vt100_saved_cy
+        if p:
+            return
+        self.cursor_restore(self.vt100_saved_cy, self.vt100_saved_cx)
 
     def csi_DECREQTPARM(self, p):
         # Request terminal parameters
-        p = self.vt100_parse_params(p, [], False)
-        if p[0] == '0':
-            self.vt100_out = "\x1b[2;1;1;112;112;1;0x"
+        p = self.vt100_parse_params(p, ['0'], False)
+        if p[0] in ('', '0'):
+            self.vt100_out += "\x1b[2;1;1;112;112;1;0x"
         elif p[0] == '1':
-            self.vt100_out = "\x1b[3;1;1;112;112;1;0x"
+            self.vt100_out += "\x1b[3;1;1;112;112;1;0x"
 
     def csi_DECSTR(self, p):
         # Soft terminal reset
@@ -926,6 +949,7 @@ class Terminal(object):
         n = max(len(p), len(d))
         o = []
         for i in range(n):
+            value = 0
             value_def = False
             if i < len(p):
                 value = prefix + p[i]
@@ -934,6 +958,7 @@ class Terminal(object):
                     try:
                         value = int(value)
                     except ValueError:
+                        value = 0
                         value_def = False
             if (not value_def) and i < len(d):
                 value = d[i]
@@ -960,10 +985,13 @@ class Terminal(object):
             # CSI mode
             f = self.vt100_parse_func
             p = self.vt100_parse_param
-            try:
-                self.vt100_csi[f](p)
-            except KeyError:
-                pass
+            if p.startswith(self.CSI_PRIVATE_PREFIXES) and f not in self.CSI_PRIVATE_FUNCTIONS:
+                logger.debug("Ignored private sequence: CSI %s", f)
+            else:
+                try:
+                    self.vt100_csi[f](p)
+                except KeyError:
+                    pass
             if self.vt100_parse_state == 'csi':
                 self.vt100_parse_reset()
 
@@ -994,11 +1022,17 @@ class Terminal(object):
                         return True
                 else:
                     self.vt100_parse_len += 1
-                    if self.vt100_parse_len > 32:
-                        self.vt100_parse_reset()
+                    if self.vt100_parse_len > self.MAX_SEQUENCE_LENGTH:
+                        # Discard the rest, through the final byte
+                        if self.vt100_parse_len == self.MAX_SEQUENCE_LENGTH + 1:
+                            logger.debug("Ignored a sequence over %d characters",
+                                         self.MAX_SEQUENCE_LENGTH)
+                        if char >= (0x40 if self.vt100_parse_state == 'csi' else 0x30):
+                            self.vt100_parse_reset()
+                        return True
                     else:
                         char_msb = char & 0xf0
-                        if char_msb == 0x20 or char == 0x3e:
+                        if char_msb == 0x20 or (char == 0x3e and self.vt100_parse_state == 'csi'):
                             # Intermediate bytes (added to function)
                             self.vt100_parse_func += chr(char)
                         elif char_msb == 0x30 and self.vt100_parse_state == 'csi':
