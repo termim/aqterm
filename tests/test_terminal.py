@@ -376,3 +376,19 @@ def test_backtab_with_application_cursor_keys(widget, session):
     show(widget, b'\x1b[?1h')
     press(widget, Key.Key_Backtab, '', QtCore.Qt.KeyboardModifier.ShiftModifier)
     assert session.written == [b'\x1b[Z']
+
+
+# Debug output
+
+def test_debug_output_does_not_contain_text(widget, clipboard, monkeypatch, caplog, capsys):
+    monkeypatch.setattr('aqterm.terminal.DEBUG', True)
+    caplog.set_level('DEBUG')
+    show(widget, b'secret words')
+    press(widget, Key.Key_CapsLock)
+    double_click(widget, *cell_center(widget, 2, 0))
+    drag(widget, (0, 2), (6 * widget._char_width, 2))
+    assert clipboard.content == 'secret'
+    assert 'Key_CapsLock' in caplog.text
+    assert '6 characters' in caplog.text
+    assert 'secret' not in caplog.text
+    assert capsys.readouterr().out == ''

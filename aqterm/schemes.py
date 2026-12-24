@@ -13,7 +13,7 @@ from .colortrans import SHORT2RGB_DICT
 
 class ColorScheme(object):
 
-    SCHEMES = []
+    SCHEMES: list["ColorScheme"] = []
     CONFIG_KEYS = [ 'Background', 'BackgroundIntense',
                     'Color0', 'Color0Intense',
                     'Color1', 'Color1Intense',

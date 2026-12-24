@@ -407,16 +407,9 @@ class TerminalWidget(QtWidgets.QWidget):
             elif text:
                 self.send_text(text)
             elif DEBUG:
-                print("Unkonwn key combination")
-                print("Modifiers: %s" % modifiers)
-                print("Key: %s" % key)
-                for name in dir(Qt):
-                    if not name.startswith("Key_"):
-                        continue
-                    value = getattr(Qt, name)
-                    if value == key:
-                        print("Symbol: QtCore.Qt.%s" % name)
-                print("Text: %r" % text)
+                names = [k.name for k in QtCore.Qt.Key if k == key]
+                logger.debug("Unknown key combination: modifiers %s, key %s %s",
+                             modifiers, key, names)
         event.accept()
         if key in (QtCore.Qt.Key.Key_Enter, QtCore.Qt.Key.Key_Return):
             self.return_pressed.emit()
@@ -519,7 +512,7 @@ class TerminalWidget(QtWidgets.QWidget):
 
             sel = self.text_selection()
             if DEBUG:
-                print("%r copied to xselection" % sel)
+                logger.debug("%d characters copied to xselection", len(sel))
             self._clipboard.setText(sel, QtGui.QClipboard.Selection)
 
             self.update()
@@ -557,7 +550,7 @@ class TerminalWidget(QtWidgets.QWidget):
 
         sel = self.text_selection()
         if DEBUG:
-            print("%r copied to xselection" % sel)
+            logger.debug("%d characters copied to xselection", len(sel))
         self._clipboard.setText(sel, QtGui.QClipboard.Selection)
 
         self.update()

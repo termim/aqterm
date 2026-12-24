@@ -1054,7 +1054,7 @@ class Terminal(object):
 
 
     # External interface
-    def set_size(self, w, h):
+    def set_size(self, w: int, h: int) -> bool:
         if not (self.MIN_SIZE <= w <= self.MAX_SIZE and self.MIN_SIZE <= h <= self.MAX_SIZE):
             return False
         self.w = w
@@ -1062,14 +1062,14 @@ class Terminal(object):
         self.reset_screen()
         return True
 
-    def read(self):
+    def read(self) -> bytes:
         d = self.vt100_out
         self.vt100_out = ""
         return self.utf8_encode(d)
 
-    def write(self, d):
-        d = self.utf8_decode(d)
-        for c in d:
+    def write(self, d: bytes) -> bool:
+        text = self.utf8_decode(d)
+        for c in text:
             char = ord(c)
             if self.vt100_write(char):
                 continue
@@ -1079,7 +1079,7 @@ class Terminal(object):
                 self.dumb_echo(char)
         return True
 
-    def pipe(self, d):
+    def pipe(self, d: str) -> bytes:
         o = ''
         for c in d:
             char = ord(c)
@@ -1105,13 +1105,13 @@ class Terminal(object):
                     o += chr(10)
         return self.utf8_encode(o)
 
-    def dump(self):
-        screen = []
+    def dump(self) -> tuple[tuple[int, int, int, int], list[list[str | tuple[int, int, int]]]]:
+        screen: list[list[str | tuple[int, int, int]]] = []
         cx, cy = min(self.cx, self.w - 1), self.cy
         for y in range(0, self.h):
             wx = 0
             attr_ = -1
-            line = [""]
+            line: list[str | tuple[int, int, int]] = [""]
             for x in range(0, self.w):
                 char = self.screen[self.CHARACTERS][y * self.w + x]
                 attr = self.screen[self.ATTRIBUTES][y * self.w + x]
@@ -1143,7 +1143,8 @@ class Terminal(object):
                     attr_ = attr
                 wx += self.utf8_charwidth(char)
                 if wx <= self.w:
-                    line[-1] += chr(char)
+                    # The last item is always text; tuples are followed by one
+                    line[-1] += chr(char)  # type: ignore[operator]
             screen.append(line)
 
         # Scroll values

@@ -1,7 +1,6 @@
 
-import asyncio
 import logging
-from typing import Optional
+from typing import Optional, cast
 
 import asyncssh
 from qtpy import QtCore
@@ -15,15 +14,17 @@ class SSHClientSession(QtCore.QObject, asyncssh.SSHClientSession):
     sessionClosed = QtCore.Signal(object)
     sendData = QtCore.Signal(object)
 
-    def __init__(self, **kw):
+    def __init__(self, **kw) -> None:
         super().__init__(**kw)
 
-        self._conn = None
+        self._conn: Optional[asyncssh.SSHClientConnection] = None
         self.sendData.connect(self.write)
 
 
     @classmethod
-    async def create_session(cls, host=None, program=None, term_type=None, term_size=None):
+    async def create_session(cls, host: Optional[str] = None, program: Optional[str] = None,
+                             term_type: Optional[str] = None,
+                             term_size: Optional[tuple[int, int]] = None) -> "SSHClientSession":
 
         try:
             conn = await asyncssh.connect(host)
@@ -32,7 +33,7 @@ class SSHClientSession(QtCore.QObject, asyncssh.SSHClientSession):
             raise
         logger.debug('SSH connection opened')
         try:
-            chan, session = await conn.create_session(
+            chan, ssh_session = await conn.create_session(
                                         cls,
                                         program or '/usr/bin/bash',
                                         term_type=term_type or 'xterm-color',
@@ -45,14 +46,15 @@ class SSHClientSession(QtCore.QObject, asyncssh.SSHClientSession):
             conn.close()
             raise
         logger.debug('SSH session opened')
+        session = cast("SSHClientSession", ssh_session)
         session._conn = conn
         return session
 
 
-    def connection_made(self, chan: asyncssh.SSHTCPChannel) -> None:
+    def connection_made(self, chan: asyncssh.SSHClientChannel) -> None:
         self._chan = chan
 
-    def data_received(self, data: str, datatype: asyncssh.DataType) -> None:
+    def data_received(self, data: bytes, datatype: asyncssh.DataType) -> None:
         #print(f"{data=} {datatype=}")
         self.dataReceived.emit(data)
 
@@ -66,14 +68,14 @@ class SSHClientSession(QtCore.QObject, asyncssh.SSHClientSession):
             self._conn = None
         self.sessionClosed.emit(exc)
 
-    def write(self, data):
+    def write(self, data: bytes) -> None:
         try:
             self._chan.write(data)
         except BrokenPipeError:
             # The channel is closing, but the session has not reported it yet
             logger.debug("SSH channel is closing, dropped %d bytes", len(data))
 
-    def resize(self, width: int, height: int, pixwidth: int = 0, pixheight: int = 0):
+    def resize(self, width: int, height: int, pixwidth: int = 0, pixheight: int = 0) -> None:
         self._chan.change_terminal_size(width, height, pixwidth, pixheight)
 
     def close(self) -> None:
