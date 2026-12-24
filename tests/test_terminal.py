@@ -1,5 +1,5 @@
 import pytest
-from qtpy import QtWidgets
+from qtpy import QtCore, QtGui, QtWidgets
 
 from aqterm.terminal import TerminalWidget
 
@@ -24,6 +24,30 @@ def widget(window, session):
     return widget
 
 
+def press(widget, key, text='', modifiers=QtCore.Qt.KeyboardModifier.NoModifier):
+    event = QtGui.QKeyEvent(QtCore.QEvent.Type.KeyPress, key, modifiers, text)
+    QtWidgets.QApplication.sendEvent(widget, event)
+
+
+def mouse_event(event_type, x, y, button=QtCore.Qt.MouseButton.LeftButton):
+    pos = QtCore.QPointF(x, y)
+    return QtGui.QMouseEvent(event_type, pos, pos, button, button,
+                             QtCore.Qt.KeyboardModifier.NoModifier)
+
+
+class FakeClipboard:
+    """The offscreen platform has no primary selection."""
+
+    def __init__(self, text=''):
+        self.content = text
+
+    def text(self, mode):
+        return self.content
+
+    def setText(self, text, mode):
+        self.content = text
+
+
 # Replies
 
 def test_reply_is_sent_to_session_once(widget, session):
@@ -36,3 +60,319 @@ def test_reply_is_sent_to_session_once(widget, session):
 def test_nothing_is_sent_without_a_reply(widget, session, data):
     session.dataReceived.emit(data)
     assert session.written == []
+
+
+# Keyboard and paste
+
+Key = QtCore.Qt.Key
+
+
+def test_typed_text_is_sent_literally(widget, session):
+    for key, text in [(Key.Key_AsciiTilde, '~'), (Key.Key_A, 'A'),
+                      (Key.Key_AsciiTilde, '~'), (Key.Key_Slash, '/'), (Key.Key_X, 'x')]:
+        press(widget, key, text)
+    assert b''.join(session.written) == b'~A~/x'
+
+
+def test_tilde_from_another_key_is_sent_literally(widget, session):
+    # Some keyboard layouts report a different key code for "~"
+    press(widget, Key.Key_N, '~')
+    press(widget, Key.Key_A, 'A')
+    assert b''.join(session.written) == b'~A'
+
+
+@pytest.mark.parametrize('key, text, expected', [
+    (Key.Key_Up, '', b'\x1b[A'),
+    (Key.Key_Delete, '\x7f', b'\x1b[3~'),
+    (Key.Key_Delete, '', b'\x1b[3~'),
+    (Key.Key_Backspace, '\x08', b'\x7f'),
+    (Key.Key_Return, '\r', b'\r'),
+    (Key.Key_Escape, '\x1b', b'\x1b'),
+])
+def test_special_keys(widget, session, key, text, expected):
+    press(widget, key, text)
+    assert session.written == [expected]
+
+
+def test_control_key(widget, session):
+    press(widget, Key.Key_C, '\x03', QtCore.Qt.KeyboardModifier.ControlModifier)
+    assert session.written == [b'\x03']
+
+
+def paste_with_keyboard(widget):
+    press(widget, Key.Key_V, '\x16', QtCore.Qt.KeyboardModifier.ControlModifier
+          | QtCore.Qt.KeyboardModifier.ShiftModifier)
+
+
+def paste_with_middle_click(widget):
+    widget.mousePressEvent(mouse_event(QtCore.QEvent.Type.MouseButtonPress, 50, 50,
+                                       QtCore.Qt.MouseButton.MiddleButton))
+
+
+@pytest.mark.parametrize('paste', [paste_with_keyboard, paste_with_middle_click])
+def test_paste(widget, session, paste):
+    widget._clipboard = FakeClipboard('cd ~/src \u00e9')
+    paste(widget)
+    assert session.written == ['cd ~/src \u00e9'.encode()]
+
+
+@pytest.mark.parametrize('paste', [paste_with_keyboard, paste_with_middle_click])
+def test_empty_paste_sends_nothing(widget, session, paste):
+    widget._clipboard = FakeClipboard()
+    paste(widget)
+    assert session.written == []
+
+
+def test_pasted_text_is_not_logged(widget, caplog):
+    caplog.set_level('DEBUG')
+    widget._clipboard = FakeClipboard('secret')
+    paste_with_middle_click(widget)
+    assert '6 characters' in caplog.text
+    assert 'secret' not in caplog.text
+
+
+# Closed session
+
+def test_actions_after_session_closed(widget, session):
+    session.sessionClosed.emit(None)
+    session.sizes.clear()
+    widget.send('x')
+    widget.send_text('x')
+    widget.stop()
+    widget.resize(640, 480)
+    QtWidgets.QApplication.processEvents()
+    widget.resize(800, 600)
+    QtWidgets.QApplication.processEvents()
+    columns = widget.column_count()
+    widget.zoom_in()
+    widget.zoom_out()
+    session.dataReceived.emit(b'\x1b[6n')
+    widget.close()
+    assert columns > 0 and widget.row_count() > 0
+    assert (session.written, session.sizes, session.close_count) == ([], [], 0)
+
+
+def test_size_is_still_calculated_after_session_closed(widget, session):
+    before = widget.column_count()
+    session.sessionClosed.emit(None)
+    widget.resize(400, 600)
+    QtWidgets.QApplication.processEvents()
+    assert 0 < widget.column_count() < before
+
+
+def test_dropped_input_is_not_logged(widget, session, caplog):
+    caplog.set_level('DEBUG')
+    session.sessionClosed.emit(None)
+    widget.send_text('secret')
+    assert '6 bytes' in caplog.text
+    assert 'secret' not in caplog.text
+
+
+def test_close_closes_open_session_once(widget, session):
+    widget.close()
+    assert session.close_count == 1
+
+
+# Mouse selection
+
+def show(widget, data):
+    widget.session.dataReceived.emit(data)
+    widget.repaint()
+
+
+def double_click(widget, x, y):
+    # QTest.mouseDClick() crashes the interpreter with PySide6 if the handler raises
+    widget.mouseDoubleClickEvent(mouse_event(QtCore.QEvent.Type.MouseButtonDblClick, x, y))
+
+
+def cell_center(widget, col, row):
+    # _pixel2pos() rounds, so stay in the first half of the cell
+    return (int((col + 0.25) * widget._char_width), int((row + 0.25) * widget._char_height))
+
+
+def drag(widget, start, end):
+    widget.mousePressEvent(mouse_event(QtCore.QEvent.Type.MouseButtonPress, *start))
+    widget.mouseMoveEvent(mouse_event(QtCore.QEvent.Type.MouseMove, *end))
+
+
+@pytest.fixture
+def clipboard(widget):
+    widget._clipboard = FakeClipboard()
+    return widget._clipboard
+
+
+def test_double_click_selects_word(widget, clipboard):
+    show(widget, b'one two_2 three')
+    double_click(widget, *cell_center(widget, 5, 0))
+    assert clipboard.content == 'two_2'
+
+
+@pytest.mark.parametrize('x, y', [(799, 5), (799, 599), (5, 599), (783, 300)])
+def test_double_click_at_edge(widget, clipboard, x, y):
+    show(widget, b'x' * widget.column_count())
+    double_click(widget, x, y)
+    for start_col, start_row, end_col, end_row in widget._selection:
+        assert end_col <= widget.column_count() and end_row <= widget.row_count()
+
+
+def test_double_click_selects_word_at_right_edge(widget, clipboard):
+    show(widget, b'x' * widget.column_count())
+    double_click(widget, 799, 2)
+    assert clipboard.content == 'x' * widget.column_count()
+
+
+@pytest.mark.parametrize('col', [5, 58, 70, 90])
+def test_double_click_on_wide_characters(widget, clipboard, col):
+    show(widget, ('\u4e2d' * (widget.column_count() // 2)).encode())
+    double_click(widget, *cell_center(widget, col, 0))
+    assert '\u4e2d' in clipboard.content
+
+
+@pytest.mark.parametrize('from_y, to_y', [(-4, -1), (-1, -4), (-2, -2)])
+def test_drag_within_bottom_row(widget, clipboard, from_y, to_y):
+    rows = widget.row_count()
+    bottom = rows * widget._char_height
+    widget.resize(800, bottom)
+    QtWidgets.QApplication.processEvents()
+    show(widget, b'\x1b[%d;1Hbottom line' % rows)
+    drag(widget, (0, bottom + from_y), (6 * widget._char_width, bottom + to_y))
+    assert clipboard.content == 'bottom'
+
+
+def test_mouse_before_first_paint(window, session):
+    widget = TerminalWidget(session, parent=window)
+    widget.resize(800, 600)
+    widget._clipboard = FakeClipboard('kept')
+    double_click(widget, 10, 10)
+    drag(widget, (10, 10), (50, 10))
+    assert widget._clipboard.content == 'kept'
+
+
+def test_copy_after_text_shrinks(widget, clipboard):
+    show(widget, b'text')
+    drag(widget, (0, 2), (300, 590))
+    widget._text = widget._text[:3]
+    widget.text_selection()
+
+
+# Size
+
+def resize(widget, width, height):
+    widget.resize(width, height)
+    QtWidgets.QApplication.processEvents()
+
+
+def engine_size(widget):
+    return (widget.terminal.w, widget.terminal.h)
+
+
+@pytest.mark.parametrize('size', [(2600, 1500), (9000, 300), (20, 5), (5, 5), (800, 600)])
+def test_host_and_engine_have_the_same_size(widget, session, size):
+    resize(widget, *size)
+    assert session.sizes[-1] == engine_size(widget)
+    assert session.sizes[-1] == (widget.column_count(), widget.row_count())
+
+
+def test_limited_size_is_logged(widget, caplog):
+    caplog.set_level('DEBUG', logger='aqterm.terminal')
+    resize(widget, 5, 5)
+    assert 'to 2x2' in caplog.text
+
+
+def test_creating_the_widget_sends_no_size(window, session):
+    widget = TerminalWidget(session, parent=window)
+    assert session.sizes == []
+    widget.resize(800, 600)
+    widget.show()
+    QtWidgets.QApplication.processEvents()
+    assert session.sizes[-1] == engine_size(widget)
+    assert session.sizes[-1][1] == round(600 / widget._char_height)
+
+
+def expected_columns(widget):
+    return round((widget.width() - 16) / widget._char_width)
+
+
+def font_of_size(widget, size):
+    font = widget.font()
+    font.setPointSize(size)
+    return font
+
+
+def test_first_layout_uses_the_final_width(widget, session):
+    first = session.sizes[-1]
+    assert first[0] == expected_columns(widget)
+    resize(widget, 700, 600)
+    resize(widget, 800, 600)
+    assert session.sizes[-1] == first
+
+
+def test_set_font_recalculates_the_size(widget, session):
+    before = session.sizes[-1]
+    session.sizes.clear()
+    widget.setFont(font_of_size(widget, 20))
+    assert len(session.sizes) == 1
+    assert session.sizes[0][0] == expected_columns(widget) < before[0]
+    assert session.sizes[0][1] < before[1]
+    assert session.sizes[0] == engine_size(widget)
+
+
+@pytest.mark.parametrize('zoom', ['zoom_in', 'zoom_out'])
+def test_zoom_sends_one_size(widget, session, zoom):
+    session.sizes.clear()
+    getattr(widget, zoom)()
+    assert len(session.sizes) == 1
+    assert session.sizes[0] == engine_size(widget)
+
+
+def test_set_font_before_layout_sends_no_size(window, session):
+    widget = TerminalWidget(session, parent=window)
+    widget.setFont(font_of_size(widget, 20))
+    assert session.sizes == []
+
+
+def test_text_survives_when_the_grid_does_not_change(widget, session):
+    # Leave room for one more pixel without another column
+    width = 16 + 50 * widget._char_width
+    resize(widget, width, 600)
+    show(widget, b'hello')
+    size = engine_size(widget)
+    resize(widget, width + 1, 600)
+    widget.setFont(widget.font())
+    show(widget, b'!')
+    assert engine_size(widget) == size
+    assert widget.text().startswith('hello!')
+
+
+def test_cursor_follows_the_font(widget):
+    show(widget, b'hello')
+    before = widget._cursor_rect.width()
+    widget.setFont(font_of_size(widget, 20))
+    assert widget._cursor_rect.width() == widget._char_width > before
+    assert widget._cursor_rect.height() == widget._char_height
+
+
+# Tab key
+
+@pytest.mark.parametrize('key, text, modifiers, expected', [
+    (Key.Key_Tab, '\t', QtCore.Qt.KeyboardModifier.NoModifier, b'\t'),
+    (Key.Key_Backtab, '', QtCore.Qt.KeyboardModifier.ShiftModifier, b'\x1b[Z'),
+    (Key.Key_Backtab, '\t', QtCore.Qt.KeyboardModifier.ShiftModifier, b'\x1b[Z'),
+])
+def test_tab_goes_to_the_session(window, widget, session, key, text, modifiers, expected):
+    # Without another focusable widget, Qt has nowhere to move the focus
+    other = QtWidgets.QLineEdit(window)
+    other.show()
+    window.activateWindow()
+    widget.setFocus()
+    QtWidgets.QApplication.processEvents()
+    assert widget.hasFocus()
+    press(widget, key, text, modifiers)
+    assert session.written == [expected]
+    assert widget.hasFocus()
+
+
+def test_backtab_with_application_cursor_keys(widget, session):
+    show(widget, b'\x1b[?1h')
+    press(widget, Key.Key_Backtab, '', QtCore.Qt.KeyboardModifier.ShiftModifier)
+    assert session.written == [b'\x1b[Z']

@@ -476,3 +476,14 @@ def test_sequence_at_length_limit_is_applied(term, feed):
 def test_overlong_sequence_can_be_cancelled(term, feed, end):
     feed(term, b'\x1b[' + b'1;' * 300 + end + b'123')
     assert row_text(term) == '123'
+
+
+# Size limits
+
+@pytest.mark.parametrize('size, accepted', [
+    ((2, 2), True), ((1024, 1024), True), ((1, 24), False), ((80, 1), False),
+    ((1025, 24), False), ((80, 1025), False),
+])
+def test_set_size_limits(term, size, accepted):
+    assert term.set_size(*size) is accepted
+    assert (term.w, term.h) == (size if accepted else (80, 24))

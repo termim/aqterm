@@ -26,6 +26,7 @@ class TerminalWidget(QtWidgets.QWidget):
        QtCore.Qt.Key.Key_Backspace: chr(127),
        QtCore.Qt.Key.Key_Escape: chr(27),
        QtCore.Qt.Key.Key_AsciiTilde: "~~",
+       QtCore.Qt.Key.Key_Backtab: "~Z",
        QtCore.Qt.Key.Key_Up: "~A",
        QtCore.Qt.Key.Key_Down: "~B",
        QtCore.Qt.Key.Key_Left: "~D",
@@ -74,6 +75,7 @@ class TerminalWidget(QtWidgets.QWidget):
         self._press_pos = None
         self._selection = None
         self._clipboard = QtWidgets.QApplication.clipboard()
+        self._has_layout = False
 
         #Session
         self.session = session
@@ -91,12 +93,16 @@ class TerminalWidget(QtWidgets.QWidget):
         # Font
         font = QtGui.QFont("Monospace", 9)
         #font.setStyleStrategy(font.styleStrategy() | QtGui.QFont.ForceIntegerMetrics)
-        self.setFont(font)
+        # The rest of self.setFont() needs the engine, which does not exist yet
+        QtWidgets.QWidget.setFont(self, font)
+        self._update_metrics()
 
         # Scheme
         self.scheme = scheme or ColorScheme.default()
 
-        self.updateGeometry()
+        # The host gets its first size from resizeEvent(). Before that, the widget does not
+        # have its real size.
+        self._calculate_size()
 
         self.terminal = Terminal(self._columns, self._rows)
 
@@ -110,9 +116,9 @@ class TerminalWidget(QtWidgets.QWidget):
         self.terminal.write(data)
         # Send replies to requests, such as the cursor position, back to the host
         reply = self.terminal.read()
-        if reply and self.session is not None:
+        if reply:
             logger.debug("Sending terminal reply: %d bytes", len(reply))
-            self.session.write(reply)
+            self._write(reply)
         dump = self.terminal.dump()
         (self._cursor_col, self._cursor_row, scroll_up, scroll_down), screen = dump
         if scroll_up:
@@ -160,31 +166,67 @@ class TerminalWidget(QtWidgets.QWidget):
         return (foregroundColor, backgroundColor, font)
 
     def send(self, s):
-        d = self.terminal.pipe(s)
-        self.session.write(d)
+        """Send text that may contain special key codes, such as "~A" for the Up key."""
+        self._write(self.terminal.pipe(s))
+
+    def send_text(self, text):
+        """Send text as is, without interpreting special key codes."""
+        self.send(text.replace("~", "~~"))
+
+    def _write(self, data):
+        if self.session is None:
+            logger.debug("Session is closed, dropped %d bytes", len(data))
+            return
+        self.session.write(data)
+
+    def _paste(self, mode):
+        text = self._clipboard.text(mode)
+        if text:
+            logger.debug("Pasting %d characters", len(text))
+            self.send_text(text)
 
     def stop(self):
-        self.session.close()
+        if self.session is not None:
+            self.session.close()
 
     def setFont(self, font):
         QtWidgets.QWidget.setFont(self, font)
-        self._update_metrics()
+        self._reset()
+
+    def focusNextPrevChild(self, next):
+        # Send Tab and Shift+Tab to the session instead of moving the focus
+        return False
 
     def focusInEvent(self, event):
         self.update()
 
+    def _calculate_size(self):
+        size = self._pixel2pos(self.width() - self.scrollBar.width(), self.height())
+        # The engine rejects other sizes, and the host must use the same size
+        limited = tuple(max(Terminal.MIN_SIZE, min(Terminal.MAX_SIZE, n)) for n in size)
+        if limited != size:
+            logger.debug("Limited terminal size from %dx%d to %dx%d", *size, *limited)
+        self._columns, self._rows = limited
+
     def updateGeometry(self):
-        self._columns, self._rows = self._pixel2pos(self.width() - self.scrollBar.width(), self.height())
-        if self._columns > 0 and self._rows > 0:
+        self._calculate_size()
+        if self.session is not None:
             self.session.resize(self._columns, self._rows, self.width(), self.height())
 
     def resizeEvent(self, event):
-        self.updateGeometry()
-        self.terminal.set_size(self._columns, self._rows)
+        self._has_layout = True
+        # The scroll bar width affects the number of columns, so set it first
         self.scrollBar.setGeometry(QtCore.QRect(self.width() - 16, 0, 16, self.height()))
+        self._update_size()
+
+    def _update_size(self):
+        self.updateGeometry()
+        # set_size() clears the screen, so only call it when the size changes
+        if (self._columns, self._rows) != (self.terminal.w, self.terminal.h):
+            self.terminal.set_size(self._columns, self._rows)
 
     def closeEvent(self, event):
-        self.session.close()
+        self.stop()
 
     def store_history(self, lines, screen):
         self._screen_history.extend(screen[:lines])
@@ -210,7 +252,9 @@ class TerminalWidget(QtWidgets.QWidget):
     def _reset(self):
         self._update_metrics()
         self._update_cursor_rect()
-        self.resizeEvent(None)
+        # Before the first layout, the size is not known yet
+        if self._has_layout:
+            self._update_size()
         self.update()
 
     def paintEvent(self, event):
@@ -326,7 +370,6 @@ class TerminalWidget(QtWidgets.QWidget):
         size += 1
         font.setPointSize(size)
         self.setFont(font)
-        self._reset()
 
     def zoom_out(self):
         font = self.font()
@@ -336,7 +379,6 @@ class TerminalWidget(QtWidgets.QWidget):
         size -= 1
         font.setPointSize(size)
         self.setFont(font)
-        self._reset()
 
     return_pressed = QtCore.Signal()
 
@@ -354,29 +396,27 @@ class TerminalWidget(QtWidgets.QWidget):
             if self._selection:
                 self._clipboard.setText(self.text_selection(), QtGui.QClipboard.Clipboard)
         elif ctrl_shift and key == QtCore.Qt.Key.Key_V:
-            clipboard_text = self._clipboard.text(QtGui.QClipboard.Clipboard)
-            if clipboard_text:
-                self.send(clipboard_text)
+            self._paste(QtGui.QClipboard.Clipboard)
         else:
             if self.scrollBar.maximum() != self._history_index:
                 self.scrollBar.setValue(self.scrollBar.maximum())
-            if text and key != QtCore.Qt.Key.Key_Backspace:
-                self.send(text)
-            else:
-                s = self.keymap.get(key)
-                if s:
-                    self.send(s)
-                elif DEBUG:
-                    print("Unkonwn key combination")
-                    print("Modifiers: %s" % modifiers)
-                    print("Key: %s" % key)
-                    for name in dir(Qt):
-                        if not name.startswith("Key_"):
-                            continue
-                        value = getattr(Qt, name)
-                        if value == key:
-                            print("Symbol: QtCore.Qt.%s" % name)
-                    print("Text: %r" % text)
+            # Special keys may also have a text, such as "\x7f" for Delete
+            s = self.keymap.get(key)
+            if s:
+                self.send(s)
+            elif text:
+                self.send_text(text)
+            elif DEBUG:
+                print("Unkonwn key combination")
+                print("Modifiers: %s" % modifiers)
+                print("Key: %s" % key)
+                for name in dir(Qt):
+                    if not name.startswith("Key_"):
+                        continue
+                    value = getattr(Qt, name)
+                    if value == key:
+                        print("Symbol: QtCore.Qt.%s" % name)
+                print("Text: %r" % text)
         event.accept()
         if key in (QtCore.Qt.Key.Key_Enter, QtCore.Qt.Key.Key_Return):
             self.return_pressed.emit()
@@ -410,8 +450,7 @@ class TerminalWidget(QtWidgets.QWidget):
         elif button == QtCore.Qt.MiddleButton:
             self._press_pos = None
             self._selection = None
-            text = str(self._clipboard.text(QtGui.QClipboard.Selection))
-            self.send(text.encode("utf-8"))
+            self._paste(QtGui.QClipboard.Selection)
             #self.update()
 
     def mouseReleaseEvent(self, QMouseEvent):
@@ -422,13 +461,17 @@ class TerminalWidget(QtWidgets.QWidget):
         start_col, start_row = self._pixel2pos(sx, sy)
         ex, ey = end_pos.x(), end_pos.y()
         end_col, end_row = self._pixel2pos(ex, ey)
+        # Rounding can give a position past the last row or column
+        rows = len(self._text)
+        start_row, end_row = min(start_row, rows), min(end_row, rows)
+        start_col, end_col = min(start_col, self._columns), min(end_col, self._columns)
         if start_row == end_row:
-            if ey > sy or end_row == 0:
+            if (ey > sy and end_row < rows) or end_row == 0:
                 end_row += 1
             else:
                 end_row -= 1
         if start_col == end_col:
-            if ex > sx or end_col == 0:
+            if (ex > sx and end_col < self._columns) or end_col == 0:
                 end_col += 1
             else:
                 end_col -= 1
@@ -458,7 +501,8 @@ class TerminalWidget(QtWidgets.QWidget):
     def text_selection(self):
         text = []
         for (start_col, start_row, end_col, end_row) in self._selection:
-            for row in range(start_row, end_row):
+            # The text may have changed since it was selected
+            for row in range(start_row, min(end_row, len(self._text))):
                 text.append(self._text[row][start_col:end_col])
         return "\n".join(text)
 
@@ -469,7 +513,7 @@ class TerminalWidget(QtWidgets.QWidget):
         return self._rows
 
     def mouseMoveEvent(self, event):
-        if self._press_pos and self.rect().contains(event.pos()):
+        if self._press_pos and self._text and self.rect().contains(event.pos()):
             move_pos = event.pos()
             self._selection = self._selection_rects(self._press_pos, move_pos)
 
@@ -482,11 +526,17 @@ class TerminalWidget(QtWidgets.QWidget):
 
     def mouseDoubleClickEvent(self, event):
         self._press_pos = None
+        if not self._text:
+            return
         # double clicks create a selection for the word under the cursor
         pos = event.pos()
         x, y = pos.x(), pos.y()
         col, row = self._pixel2pos(x, y)
+        # Rounding can give a position past the end. A line with wide characters has
+        # fewer characters than columns.
+        row = min(row, len(self._text) - 1)
         line = self._text[row]
+        col = min(col, len(line) - 1)
         # find start of word
         start_col = col
         found_left = 0
@@ -498,14 +548,12 @@ class TerminalWidget(QtWidgets.QWidget):
             start_col -= 1
         # find end of word
         end_col = col
-        found_right = 0
-        while end_col < self._columns:
+        while end_col < len(line):
             char = line[end_col]
             if not char.isalnum() and char not in ("_",):
-                found_right = 1
                 break
             end_col += 1
-        self._selection = [ (start_col + found_left, row, end_col - found_right + 1, row + 1) ]
+        self._selection = [ (start_col + found_left, row, end_col, row + 1) ]
 
         sel = self.text_selection()
         if DEBUG:

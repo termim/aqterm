@@ -20,6 +20,10 @@ class Terminal(object):
     ATTRIBUTES = 1
     DEFAULTATTR = constants.SGR39 | constants.SGR49
 
+    # Limits for the number of columns and rows
+    MIN_SIZE = 2
+    MAX_SIZE = 1024
+
     # Longer sequences are discarded
     MAX_SEQUENCE_LENGTH = 256
 
@@ -120,6 +124,7 @@ class Terminal(object):
             'D':'\x1b[D',
             'F':'\x1b[F',
             'H':'\x1b[H',
+            'Z':'\x1b[Z',
             '1':'\x1b[5~',
             '2':'\x1b[6~',
             '3':'\x1b[2~',
@@ -145,6 +150,7 @@ class Terminal(object):
             'D':'\x1bOD',
             'F':'\x1bOF',
             'H':'\x1bOH',
+            'Z':'\x1b[Z',
             '1':'\x1b[5~',
             '2':'\x1b[6~',
             '3':'\x1b[2~',
@@ -1049,7 +1055,7 @@ class Terminal(object):
 
     # External interface
     def set_size(self, w, h):
-        if w < 2 or w > 256 or h < 2 or h > 256:
+        if not (self.MIN_SIZE <= w <= self.MAX_SIZE and self.MIN_SIZE <= h <= self.MAX_SIZE):
             return False
         self.w = w
         self.h = h
