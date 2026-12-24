@@ -1,0 +1,50 @@
+import os
+import sys
+
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+
+import pytest
+from qtpy import QtCore, QtWidgets
+
+
+class FakeSession(QtCore.QObject):
+    """Record the calls that the widget makes to its session."""
+
+    dataReceived = QtCore.Signal(object)
+    sessionClosed = QtCore.Signal(object)
+
+    def __init__(self):
+        super().__init__()
+        self.written = []
+        self.sizes = []
+        self.close_count = 0
+
+    def write(self, data):
+        self.written.append(data)
+
+    def resize(self, width, height, pixwidth=0, pixheight=0):
+        self.sizes.append((width, height))
+
+    def close(self):
+        self.close_count += 1
+
+
+@pytest.fixture(autouse=True)
+def fail_on_unhandled_exception(monkeypatch):
+    # PyQt6 aborts on an exception in a Qt handler unless a hook is installed, and
+    # PySide6 only prints an exception raised in a slot.
+    errors = []
+    monkeypatch.setattr(sys, 'excepthook', lambda *exc_info: errors.append(exc_info))
+    yield
+    if errors:
+        pytest.fail('Unhandled exceptions: %r' % [exc for _, exc, _ in errors])
+
+
+@pytest.fixture(scope='session')
+def qapp():
+    return QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+
+@pytest.fixture
+def session(qapp):
+    return FakeSession()

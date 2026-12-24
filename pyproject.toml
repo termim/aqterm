@@ -32,6 +32,7 @@ dependencies    = [
 
 [project.optional-dependencies]
 pyside = ['PySide6']
+test = ['pytest', 'mypy']
 
 
 [project.urls]
@@ -44,7 +45,10 @@ Tracker       = 'https://github.com/termim/aqterm/issues'
 #version = {attr = 'aqterm.version.__version__'}
 
 [tool.setuptools.packages.find]
-where = ['.']
+include = ['aqterm*']
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
 
 [tool.setuptools.package-data]
 aqterm = ['py.typed']
