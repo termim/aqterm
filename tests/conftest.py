@@ -29,6 +29,32 @@ class FakeSession(QtCore.QObject):
         self.close_count += 1
 
 
+class PausableSession(FakeSession):
+    """A session that keeps its output while the widget has paused reading."""
+
+    def __init__(self):
+        super().__init__()
+        self.paused = False
+        self.calls = []
+        self.unsent = []
+
+    def pause_reading(self):
+        self.calls.append('pause')
+        self.paused = True
+
+    def resume_reading(self):
+        self.calls.append('resume')
+        self.paused = False
+        while self.unsent and not self.paused:
+            self.dataReceived.emit(self.unsent.pop(0))
+
+    def output(self, data):
+        if self.paused:
+            self.unsent.append(data)
+        else:
+            self.dataReceived.emit(data)
+
+
 @pytest.fixture(autouse=True)
 def fail_on_unhandled_exception(monkeypatch):
     # PyQt6 aborts on an exception in a Qt handler unless a hook is installed, and
@@ -48,3 +74,8 @@ def qapp():
 @pytest.fixture
 def session(qapp):
     return FakeSession()
+
+
+@pytest.fixture
+def pausable_session(qapp):
+    return PausableSession()

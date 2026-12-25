@@ -115,6 +115,65 @@ def test_remote_exit_ends_connection(qapp, monkeypatch):
     run(scenario())
 
 
+def test_window_limits_the_waiting_output(qapp, monkeypatch):
+    async def scenario():
+        async with ssh_server(monkeypatch):
+            session = await SSHClientSession.create_session(host='test')
+            assert session._chan.get_recv_window() == 128 * 1024
+            session.close()
+
+    run(scenario())
+
+
+OUTPUT = 'x' * 100000
+
+
+async def print_and_exit(process):
+    """Print a lot of text after a line of input, then exit."""
+    await process.stdin.readline()
+    process.stdout.write(OUTPUT)
+    process.exit(0)
+
+
+def test_output_waits_while_reading_is_paused(qapp, monkeypatch):
+    events = []
+
+    async def scenario():
+        # The line editor would add its own output
+        async with ssh_server(monkeypatch, process_factory=print_and_exit,
+                              line_editor=False):
+            session = await SSHClientSession.create_session(host='test')
+            session_closed = closed_event(session)
+            session.dataReceived.connect(events.append)
+            session.sessionClosed.connect(events.append)
+            session.pause_reading()
+            session.write(b'\n')
+            # The channel reports that it is closing when the shell has exited
+            while not session._chan.is_closing():
+                await asyncio.sleep(0.01)
+            await asyncio.sleep(0.05)
+            assert events == []
+            session.resume_reading()
+            await session_closed.wait()
+
+    run(scenario())
+    assert b''.join(events[:-1]) == OUTPUT.encode()
+    assert events[-1] is None
+
+
+def test_paused_session_can_be_closed(qapp, monkeypatch):
+    async def scenario():
+        async with ssh_server(monkeypatch) as connection_closed:
+            session = await SSHClientSession.create_session(host='test')
+            session_closed = closed_event(session)
+            session.pause_reading()
+            session.close()
+            await session_closed.wait()
+            await connection_closed.wait()
+
+    run(scenario())
+
+
 class SessionRefusingServer(Server):
     def session_requested(self):
         return False

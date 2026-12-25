@@ -1,8 +1,13 @@
+import re
+import sys
+import time
+
 import pytest
 from qtpy import QtCore, QtGui, QtWidgets
 
 from aqterm import constants
 from aqterm.terminal import TerminalWidget
+from aqterm.vt100 import Terminal
 
 
 @pytest.fixture
@@ -15,14 +20,37 @@ def window(qapp):
     window.deleteLater()
 
 
-@pytest.fixture
-def widget(window, session):
-    """An 800x600 terminal that has been laid out and painted."""
+def create_widget(window, session):
     widget = TerminalWidget(session, parent=window)
     widget.resize(800, 600)
     widget.show()
     QtWidgets.QApplication.processEvents()
     return widget
+
+
+@pytest.fixture
+def widget(window, session):
+    """An 800x600 terminal that has been laid out and painted."""
+    return create_widget(window, session)
+
+
+def wait_until_shown(widget):
+    """Wait until the widget has processed all output and refreshed the screen.
+
+    Always wait before checking the screen, the history, or the scroll bar. Otherwise, a
+    test that expects no change could pass before the refresh.
+    """
+    deadline = time.monotonic() + 10
+    while widget._waiting or widget._refresh_timer.isActive():
+        assert time.monotonic() < deadline, 'The widget did not process its output'
+        QtWidgets.QApplication.processEvents()
+        time.sleep(0.001)
+
+
+def show(widget, data):
+    widget.session.dataReceived.emit(data)
+    wait_until_shown(widget)
+    widget.repaint()
 
 
 def press(widget, key, text='', modifiers=QtCore.Qt.KeyboardModifier.NoModifier):
@@ -175,11 +203,6 @@ def test_close_closes_open_session_once(widget, session):
 
 
 # Mouse selection
-
-def show(widget, data):
-    widget.session.dataReceived.emit(data)
-    widget.repaint()
-
 
 def double_click(widget, x, y):
     # QTest.mouseDClick() crashes the interpreter with PySide6 if the handler raises
@@ -521,6 +544,7 @@ def test_no_lines_are_lost(widget, session, size):
     data = numbered_lines(0, 1500)
     for start in range(0, len(data), size):
         session.dataReceived.emit(data[start:start + size])
+    wait_until_shown(widget)
     # The cursor is on an empty last row
     left_screen = 1500 - (widget.row_count() - 1)
     history = line_numbers(widget._screen_history)
@@ -533,14 +557,14 @@ def test_no_lines_are_lost(widget, session, size):
     b'\x1b[1;1H\x1b[5M',
 ], ids=['alternate screen', 'deleted lines'])
 def test_other_scrolling_adds_no_history(widget, session, data):
-    session.dataReceived.emit(numbered_lines(0, 5))
-    session.dataReceived.emit(data)
+    show(widget, numbered_lines(0, 5))
+    show(widget, data)
     assert widget._screen_history == []
     assert widget.scrollBar.maximum() == 0
 
 
 def test_scroll_bar_covers_the_history(widget, session):
-    session.dataReceived.emit(numbered_lines(0, 200))
+    show(widget, numbered_lines(0, 200))
     assert widget.scrollBar.maximum() == len(widget._screen_history) > 0
     assert widget.scrollBar.value() == widget.scrollBar.maximum()
     widget.scrollBar.setValue(0)
@@ -551,23 +575,231 @@ def test_scroll_bar_covers_the_history(widget, session):
 @pytest.mark.parametrize('data', [b'text', b'\x1b[?47h' + numbered_lines(0, 200)],
                          ids=['text', 'alternate screen'])
 def test_view_stays_when_no_lines_are_saved(widget, session, data):
-    session.dataReceived.emit(numbered_lines(0, 200))
+    show(widget, numbered_lines(0, 200))
     widget.scrollBar.setValue(5)
-    session.dataReceived.emit(data)
+    show(widget, data)
     assert widget.scrollBar.value() == 5
 
 
 def test_view_moves_to_the_newest_line(widget, session):
-    session.dataReceived.emit(numbered_lines(0, 200))
+    show(widget, numbered_lines(0, 200))
     widget.scrollBar.setValue(5)
-    session.dataReceived.emit(b'\r\n')
+    show(widget, b'\r\n')
     assert widget.scrollBar.value() == widget.scrollBar.maximum()
 
 
 def test_dropped_history_is_logged_without_text(widget, session, caplog):
     with caplog.at_level('DEBUG'):
-        session.dataReceived.emit(numbered_lines(0, 900))
+        show(widget, numbered_lines(0, 900))
         assert 'history' not in caplog.text
-        session.dataReceived.emit(numbered_lines(900, 1500))
-    assert 'Added 600 lines to the history, dropped' in caplog.text
+        show(widget, numbered_lines(900, 1500))
+    # The lines may arrive in several refreshes
+    added = [int(n) for n in re.findall(r'Added (\d+) lines to the history, dropped', caplog.text)]
+    dropped = [int(n) for n in re.findall(r'dropped (\d+) old lines', caplog.text)]
+    left_screen = 1500 - (widget.row_count() - 1)
+    assert sum(dropped) == left_screen - 1000
+    assert sum(dropped) <= sum(added) <= 600
     assert 'line 9' not in caplog.text
+
+
+# Processing output
+
+def screen_text(widget):
+    lines = [''.join(item for item in line if isinstance(item, str)) for line in widget._screen]
+    return '\n'.join(line.rstrip() for line in lines).rstrip()
+
+
+@pytest.fixture
+def refreshes(widget, monkeypatch):
+    """The times when the widget refreshed its screen."""
+    times = []
+    dump = widget.terminal.dump
+    monkeypatch.setattr(widget.terminal, 'dump', lambda: times.append(time.monotonic()) or dump())
+    return times
+
+
+# Processing this takes much longer than one slice
+LARGE_OUTPUT = numbered_lines(0, 20000)
+
+
+def test_output_after_a_pause_is_shown_at_once(widget, session):
+    show(widget, b'a')
+    time.sleep(0.03)
+    session.dataReceived.emit(b'b')
+    assert screen_text(widget) == 'ab'
+
+
+def test_refreshes_at_most_once_per_frame(widget, session, refreshes):
+    start = time.monotonic()
+    count = 0
+    while time.monotonic() < start + 0.2:
+        session.dataReceived.emit(b'%d\r' % count)
+        count += 1
+        QtWidgets.QApplication.processEvents()
+    wait_until_shown(widget)
+    # One more for the first refresh
+    assert 2 <= len(refreshes) <= (refreshes[-1] - start) / 0.016 + 1
+    assert count > 2 * len(refreshes)
+    assert screen_text(widget) == str(count - 1)
+
+
+def test_large_output_does_not_block_the_keyboard(widget, session):
+    session.dataReceived.emit(LARGE_OUTPUT)
+    assert widget._waiting
+    event = QtGui.QKeyEvent(QtCore.QEvent.Type.KeyPress, Key.Key_C,
+                            QtCore.Qt.KeyboardModifier.ControlModifier, '\x03')
+    QtWidgets.QApplication.postEvent(widget, event)
+    QtWidgets.QApplication.processEvents()
+    assert session.written == [b'\x03']
+    assert widget._waiting
+
+
+@pytest.mark.parametrize('size', [100, 5000, len(LARGE_OUTPUT)])
+def test_output_is_processed_in_order(window, pausable_session, size):
+    widget = create_widget(window, pausable_session)
+    data = LARGE_OUTPUT[:100000] + b'\x1b[31mend'
+    expected = Terminal(widget.column_count(), widget.row_count())
+    expected.write(data)
+    for start in range(0, len(data), size):
+        pausable_session.output(data[start:start + size])
+        if start % 7 == 0:
+            QtWidgets.QApplication.processEvents()
+    wait_until_shown(widget)
+    assert widget._screen == expected.dump()[1]
+    assert widget._screen_history == expected.take_history()
+    assert pausable_session.unsent == []
+
+
+def test_replies_are_sent_in_order_before_the_refresh(widget, session, monkeypatch):
+    events = []
+    dump = widget.terminal.dump
+    monkeypatch.setattr(widget.terminal, 'dump', lambda: events.append('refresh') or dump())
+    monkeypatch.setattr(session, 'write', events.append)
+    time.sleep(0.03)
+    session.dataReceived.emit(b'\x1b[6n' + b' ' * 600 + b'\x1b[2;1H\x1b[6n')
+    assert events == [b'\x1b[1;1R', b'\x1b[2;1R', 'refresh']
+
+
+def test_reading_pauses_while_much_output_is_waiting(window, pausable_session, caplog):
+    caplog.set_level('DEBUG', logger='aqterm')
+    widget = create_widget(window, pausable_session)
+    pausable_session.output(b'secret' * 5000)
+    assert pausable_session.calls == []
+    wait_until_shown(widget)
+    pausable_session.output(b'secret' * 10000)
+    assert pausable_session.calls == ['pause']
+    wait_until_shown(widget)
+    assert pausable_session.calls == ['pause', 'resume']
+    assert '60000 bytes' in caplog.text
+    assert 'secret' not in caplog.text
+
+
+def test_session_that_cannot_pause(widget, session):
+    for start in range(0, 100000, 20000):
+        session.dataReceived.emit(LARGE_OUTPUT[start:start + 20000])
+    wait_until_shown(widget)
+    assert line_numbers(widget._screen)
+
+
+def test_output_continues_after_an_exception(window, pausable_session, monkeypatch):
+    widget = create_widget(window, pausable_session)
+    errors = []
+
+    def fail(data):
+        raise OSError('write failed')
+
+    with monkeypatch.context() as patch:
+        # This also replaces the check for unhandled exceptions in conftest.py
+        patch.setattr(sys, 'excepthook', lambda *exc_info: errors.append(exc_info[1]))
+        patch.setattr(pausable_session, 'write', fail)
+        # The last piece of the output raises, while the session is paused
+        pausable_session.output(b'x' * 40000 + b'\x1b[6n')
+        wait_until_shown(widget)
+    assert [str(error) for error in errors] == ['write failed']
+    assert not pausable_session.paused
+    pausable_session.output(b'\x1b[2J\x1b[Hafter')
+    wait_until_shown(widget)
+    assert screen_text(widget) == 'after'
+
+
+def test_resize_keeps_output_that_is_not_shown_yet(widget, session):
+    show(widget, b'a')
+    session.dataReceived.emit(b'b')
+    session.dataReceived.emit(b'c')
+    resize(widget, 500, 400)
+    wait_until_shown(widget)
+    assert screen_text(widget) == 'abc'
+
+
+# Closing with waiting output
+
+@pytest.fixture
+def closed(widget):
+    """The text on the screen each time the widget reported a closed session."""
+    texts = []
+    widget.sessionClosed.connect(lambda: texts.append(screen_text(widget)))
+    return texts
+
+
+def process_events(seconds=0.05):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        QtWidgets.QApplication.processEvents()
+        time.sleep(0.001)
+
+
+def test_closed_session_is_reported_at_once_without_waiting_output(widget, session, closed):
+    show(widget, b'text')
+    session.sessionClosed.emit(None)
+    assert closed == ['text']
+
+
+def test_closed_session_is_reported_after_the_last_output(widget, session, closed):
+    session.dataReceived.emit(LARGE_OUTPUT[:100000] + b'\x1b[2J\x1b[Hend')
+    session.sessionClosed.emit(None)
+    assert closed == []
+    # The session is gone, so nothing is sent to it anymore
+    widget.send('x')
+    wait_until_shown(widget)
+    process_events()
+    assert closed == ['end']
+    assert session.written == []
+
+
+@pytest.mark.parametrize('stop', [TerminalWidget.stop, TerminalWidget.close])
+def test_stop_discards_waiting_output(widget, session, closed, caplog, stop):
+    caplog.set_level('DEBUG', logger='aqterm')
+    session.dataReceived.emit(LARGE_OUTPUT)
+    waiting = widget._waiting_size
+    stop(widget)
+    assert session.close_count == 1
+    process_events()
+    assert not widget._waiting
+    assert 'line 19999' not in screen_text(widget)
+    assert 'Discarded %d bytes' % waiting in caplog.text
+    session.sessionClosed.emit(None)
+    assert len(closed) == 1
+
+
+@pytest.mark.parametrize('stop', [TerminalWidget.stop, TerminalWidget.close])
+def test_stop_after_the_session_closed(widget, session, closed, stop):
+    session.dataReceived.emit(LARGE_OUTPUT)
+    session.sessionClosed.emit(None)
+    stop(widget)
+    stop(widget)
+    # Callers do not expect the signal, which can remove the widget, during the call
+    assert closed == []
+    process_events()
+    assert len(closed) == 1
+    assert 'line 19999' not in closed[0]
+
+
+def test_deleting_the_widget_with_waiting_output(window, session):
+    # conftest.py fails the test if a timer raises
+    widget = create_widget(window, session)
+    session.dataReceived.emit(LARGE_OUTPUT)
+    session.sessionClosed.emit(None)
+    widget.close()
+    widget.deleteLater()
+    QtWidgets.QApplication.sendPostedEvents(None, QtCore.QEvent.Type.DeferredDelete.value)
+    process_events()

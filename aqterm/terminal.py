@@ -7,7 +7,10 @@
 # which can be used by the widget.
 # License: GPL2
 
+import collections
 import logging
+import math
+import time
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +56,15 @@ class TerminalWidget(QtWidgets.QWidget):
 
     sessionClosed = QtCore.Signal()
 
+    # Output is processed in slices, so that Qt can handle other events in between
+    SLICE_SECONDS = 0.008
+    # The time is checked after each piece of this many bytes
+    PIECE_SIZE = 512
+    # The screen is refreshed at most once in this time
+    FRAME_SECONDS = 0.016
+    # Reading pauses above the first number of waiting bytes, and resumes below the second
+    PAUSE_SIZE = 32 * 1024
+    RESUME_SIZE = 8 * 1024
 
     def __init__(self, session, scheme = None, parent=None):
         QtWidgets.QWidget.__init__(self, parent)
@@ -76,6 +88,17 @@ class TerminalWidget(QtWidgets.QWidget):
         self._selection = None
         self._clipboard = QtWidgets.QApplication.clipboard()
         self._has_layout = False
+
+        # Output that is not processed yet
+        self._waiting = collections.deque()
+        self._waiting_size = 0
+        self._waiting_offset = 0   # processed bytes of the first chunk
+        self._processing = False
+        self._reading_paused = False
+        self._close_pending = False   # sessionClosed is sent after the waiting output
+        self._process_timer = self._create_timer(self._process_output)
+        self._refresh_time = -math.inf
+        self._refresh_timer = self._create_timer(self._refresh_screen)
 
         #Session
         self.session = session
@@ -110,24 +133,124 @@ class TerminalWidget(QtWidgets.QWidget):
 
     def on_sessionClosed(self, status):
         self.session = None
-        self.sessionClosed.emit()
+        if self._waiting:
+            logger.debug("Session closed, %d bytes are waiting", self._waiting_size)
+            self._close_pending = True
+        else:
+            self.sessionClosed.emit()
+
+
+    def _create_timer(self, slot):
+        timer = QtCore.QTimer(self)
+        timer.setSingleShot(True)
+        # Other timers may fire early, which would refresh the screen too often
+        timer.setTimerType(QtCore.Qt.TimerType.PreciseTimer)
+        timer.timeout.connect(slot)
+        return timer
 
 
     def on_dataReceived(self, data):
-        self.terminal.write(data)
-        # Send replies to requests, such as the cursor position, back to the host
-        reply = self.terminal.read()
-        if reply:
-            logger.debug("Sending terminal reply: %d bytes", len(reply))
-            self._write(reply)
+        if not data:
+            return
+        self._waiting.append(data)
+        self._waiting_size += len(data)
+        self._pause_reading()
+        # Otherwise, this data is processed after the data that is already waiting
+        if not self._processing and not self._process_timer.isActive():
+            self._process_output()
+
+
+    def _process_output(self):
+        """Process waiting output for a short time, and schedule the rest."""
+        self._processing = True
+        try:
+            self._parse_slice()
+        finally:
+            # After an exception, later output must still be processed
+            self._processing = False
+            if self._waiting:
+                self._process_timer.start(0)
+            self._request_refresh()
+            # This can send more data at once
+            self._resume_reading()
+            if self._close_pending and not self._waiting:
+                self._report_closed()
+
+
+    def _report_closed(self):
+        self._close_pending = False
+        if self._refresh_timer.isActive():
+            self._refresh_screen()
+        self.sessionClosed.emit()
+
+
+    def _parse_slice(self):
+        end = time.perf_counter() + self.SLICE_SECONDS
+        while self._waiting:
+            self.terminal.write(self._next_piece())
+            # Send replies to requests, such as the cursor position, back to the host
+            reply = self.terminal.read()
+            if reply:
+                logger.debug("Sending terminal reply: %d bytes", len(reply))
+                self._write(reply)
+            if time.perf_counter() >= end:
+                break
+
+
+    def _next_piece(self):
+        # Cutting the piece off the chunk would copy the rest of a large chunk every time
+        chunk = self._waiting[0]
+        piece = chunk[self._waiting_offset:self._waiting_offset + self.PIECE_SIZE]
+        self._waiting_offset += len(piece)
+        self._waiting_size -= len(piece)
+        if self._waiting_offset >= len(chunk):
+            self._waiting.popleft()
+            self._waiting_offset = 0
+        return piece
+
+
+    def _pause_reading(self):
+        if self._reading_paused or self._waiting_size <= self.PAUSE_SIZE:
+            return
+        # Sessions do not have to support this
+        if not (hasattr(self.session, 'pause_reading')
+                and hasattr(self.session, 'resume_reading')):
+            return
+        logger.debug("Pausing the session, %d bytes are waiting", self._waiting_size)
+        self._reading_paused = True
+        self.session.pause_reading()
+
+
+    def _resume_reading(self):
+        if not self._reading_paused or self._waiting_size >= self.RESUME_SIZE:
+            return
+        self._reading_paused = False
+        if self.session is not None:
+            logger.debug("Resuming the session, %d bytes are waiting", self._waiting_size)
+            self.session.resume_reading()
+
+
+    def _request_refresh(self):
+        """Refresh the screen now, or when the current frame is over."""
+        if self._refresh_timer.isActive():
+            return
+        remaining = self._refresh_time + self.FRAME_SECONDS - time.perf_counter()
+        if remaining <= 0:
+            self._refresh_screen()
+        else:
+            self._refresh_timer.start(math.ceil(remaining * 1000))
+
+
+    def _refresh_screen(self):
+        self._refresh_timer.stop()
         lines = self.terminal.take_history()
         # Storing lines moves the view to the newest line, so skip it if there are none
         if lines:
             self.store_history(lines)
         (self._cursor_col, self._cursor_row, _, _), self._screen = self.terminal.dump()
         self._update_cursor_rect()
-        QtWidgets.QApplication.processEvents()
         self.update()
+        self._refresh_time = time.perf_counter()
 
 
     def on_scrollBar_valueChanged(self, value):
@@ -188,8 +311,21 @@ class TerminalWidget(QtWidgets.QWidget):
             self.send_text(text)
 
     def stop(self):
+        self._discard_waiting()
         if self.session is not None:
             self.session.close()
+
+    def _discard_waiting(self):
+        if not self._waiting:
+            return
+        logger.debug("Discarded %d bytes of waiting output", self._waiting_size)
+        self._waiting.clear()
+        self._waiting_size = 0
+        self._waiting_offset = 0
+        self._process_timer.stop()
+        if self._close_pending:
+            # Report the closed session later, because that can remove this widget
+            self._process_timer.start(0)
 
     def setFont(self, font):
         QtWidgets.QWidget.setFont(self, font)
@@ -225,6 +361,8 @@ class TerminalWidget(QtWidgets.QWidget):
         self.updateGeometry()
         # set_size() clears the screen, so only call it when the size changes
         if (self._columns, self._rows) != (self.terminal.w, self.terminal.h):
+            if self._refresh_timer.isActive():
+                self._refresh_screen()
             self.terminal.set_size(self._columns, self._rows)
 
     def closeEvent(self, event):
