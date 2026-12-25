@@ -10,7 +10,9 @@
 
 import array
 import collections
+import itertools
 import logging
+import sys
 
 from . import constants
 
@@ -27,6 +29,9 @@ class Terminal(object):
     # Limits for the number of columns and rows
     MIN_SIZE = 2
     MAX_SIZE = 1024
+
+    # Each cell of the character array is one UTF-32 code unit
+    CELL_ENCODING = 'utf-32-le' if sys.byteorder == 'little' else 'utf-32-be'
 
     # Longer sequences are discarded
     MAX_SEQUENCE_LENGTH = 256
@@ -1142,37 +1147,27 @@ class Terminal(object):
     def _dump_line(self, chars: array.array, attrs: array.array) -> Line:
         # A saved row may be wider or narrower than the screen
         w = len(chars)
-        wx = 0
-        attr_ = -1
+        text = chars.tobytes().decode(self.CELL_ENCODING, 'surrogatepass')
+        if self.utf8_charwidth(max(chars)) > 1:
+            # Wide characters need more columns, so the last ones may not fit
+            widths = itertools.accumulate(map(self.utf8_charwidth, chars))
+            text = text[:sum(width <= w for width in widths)]
+        # Most lines have only one attribute, and counting it is faster than grouping
+        if attrs.count(attrs[0]) == w:
+            runs = [(attrs[0], w)]
+        else:
+            runs = [(attr, len(list(group))) for attr, group in itertools.groupby(attrs)]
         line: Line = [""]
-        for char, attr in zip(chars, attrs):
-            # Attributes
-            if attr != attr_:
-                if attr_ != -1:
-                    line.append("")
-                bg = attr & 0x000000ff
-                fg = (attr & 0x0000ff00) >> 8
-                flags = (attr & 0xffff0000)
-                # Inverse
-                #inv = attr & constants.SGR7
-                #inv2 = self.vt100_mode_inverse
-                #if (inv and not inv2) or (inv2 and not inv):
-                #    fg, bg = bg, fg
-                # Concealed
-                #if attr & 0x0400:
-                #    fg = 0xc
-                # Underline
-                #if attr & 0x0100:
-                #    ul = True
-                #else:
-                #    ul = False
-                line.append((fg, bg, flags))
+        start = 0
+        for attr, length in runs:
+            if start:
                 line.append("")
-                attr_ = attr
-            wx += self.utf8_charwidth(char)
-            if wx <= w:
-                # The last item is always text; tuples are followed by one
-                line[-1] += chr(char)  # type: ignore[operator]
+            bg = attr & 0x000000ff
+            fg = (attr & 0x0000ff00) >> 8
+            flags = (attr & 0xffff0000)
+            line.append((fg, bg, flags))
+            line.append(text[start:start + length])
+            start += length
         return line
 
     def take_history(self) -> list[Line]:

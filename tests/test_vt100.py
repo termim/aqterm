@@ -558,6 +558,72 @@ def test_line_width_is_forgotten_when_the_screen_is_cleared(clear):
     assert [row_text(term, y) for y in range(2)] == ['  abc', 'd']
 
 
+# Screen lines
+
+def dump_line_cell_by_cell(term, chars, attrs):
+    """A slow but simple version of Terminal._dump_line()."""
+    line = ['']
+    width = 0
+    previous = None
+    for char, attr in zip(chars, attrs):
+        if attr != previous:
+            if previous is not None:
+                line.append('')
+            line += [((attr & 0xff00) >> 8, attr & 0xff, attr & 0xffff0000), '']
+            previous = attr
+        width += term.utf8_charwidth(char)
+        if width <= len(chars):
+            line[-1] += chr(char)
+    return line
+
+
+def test_lines_match_a_simple_version():
+    rng = random.Random(3)
+    term = Terminal(20, 8)
+    wide = many_colors = 0
+    for step in range(3000):
+        if step % 100 == 0:
+            term.set_size(rng.randrange(2, 30), rng.randrange(2, 12))
+        data = random_fragment(rng)
+        if rng.random() < 0.2:
+            data = rng.choice(['\u4e2d' * 9, 'a\u4e2d\x1b[32mb', '\ud800\x1b[31mx'])
+        term.write(data.encode('utf-8', 'surrogatepass'))
+        for y in range(term.h):
+            chars, attrs = term.peek(y, 0, y + 1, term.w)
+            line = term._dump_line(chars, attrs)
+            assert line == dump_line_cell_by_cell(term, chars, attrs)
+            wide += max(chars) >= 0x2e80
+            many_colors += len(set(attrs)) > 1
+    # Make sure that the random rows cover these cases
+    assert wide > 100 and many_colors > 100
+
+
+@pytest.mark.parametrize('data', ['\ud800x', '\x1b[31ma\x1b[32m' + '\u4e2d' * 4 + '\x1b[33mb'],
+                         ids=['lone surrogate', 'text that does not fit'])
+def test_line_matches_a_simple_version(data):
+    term = Terminal(6, 2)
+    term.write(data.encode('utf-8', 'surrogatepass'))
+    row = term.peek(0, 0, 1, term.w)
+    assert term._dump_line(*row) == dump_line_cell_by_cell(term, *row)
+
+
+def test_cost_of_dumping_a_line_does_not_depend_on_its_length(monkeypatch):
+    calls = []
+    charwidth = Terminal.utf8_charwidth
+    monkeypatch.setattr(Terminal, 'utf8_charwidth',
+                        lambda self, char: calls.append(char) or charwidth(self, char))
+
+    def count(columns):
+        term = Terminal(columns, 2)
+        term.write(b'x' * columns)
+        row = term.peek(0, 0, 1, columns)
+        calls.clear()
+        term._dump_line(*row)
+        return len(calls)
+
+    assert count(200) == count(20)
+
+
 # History
 
 def line_text(line):
