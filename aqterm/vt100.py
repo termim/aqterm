@@ -175,6 +175,9 @@ class Terminal(object):
         self.utf8_char = 0
         # Replies for the host. A reset must not discard replies that are waiting.
         self.vt100_out = ""
+        # Width of the cells left of a position in a row, as (y, x, width), or None if it
+        # is not known. Any change of the cells must clear it.
+        self._line_width = None
         self.reset_hard()
 
     # Reset functions
@@ -235,6 +238,7 @@ class Terminal(object):
                     array.array('i', [ self.attr ] * self.w * self.h))
         self.screen2 = (array.array('i', [ 0x20 ] * self.w * self.h),
                     array.array('i', [ self.attr ] * self.w * self.h))
+        self._line_width = None
         # Scroll parameters
         self.scroll_area_y0 = 0
         self.scroll_area_y1 = self.h
@@ -293,6 +297,7 @@ class Terminal(object):
         pos = self.w * y + x
         self.screen[self.CHARACTERS][pos:pos + len(c)] = c
         self.screen[self.ATTRIBUTES][pos:pos + len(a)] = a
+        self._line_width = None
 
     def fill(self, y0, x0, y1, x1, char, attr):
         n = self.w * (y1 - y0 - 1) + (x1 - x0)
@@ -336,14 +341,19 @@ class Terminal(object):
             self.clear(y, self.w - n, y + 1, self.w)
 
     # Cursor functions
-    def cursor_line_width(self, next_char):
-        wx = self.utf8_charwidth(next_char)
-        lx = 0
-        for x in range(min(self.cx, self.w)):
-            char = self.peek(self.cy, x, self.cy + 1, x + 1)[self.CHARACTERS][0]
-            wx += self.utf8_charwidth(char)
-            lx += 1
-        return wx, lx
+    def cursor_line_width(self):
+        """Return the width of the cells left of the cursor, in columns."""
+        if self._line_width is not None:
+            y, x, width = self._line_width
+            if (y, x) == (self.cy, self.cx):
+                return width
+        chars = self.peek(self.cy, 0, self.cy + 1, self.cx)[self.CHARACTERS]
+        if not chars or self.utf8_charwidth(max(chars)) == 1:
+            width = len(chars)
+        else:
+            width = sum(map(self.utf8_charwidth, chars))
+        self._line_width = (self.cy, self.cx, width)
+        return width
 
     def cursor_up(self, n = 1):
         # The top margin only stops a cursor that starts at or below it
@@ -423,14 +433,19 @@ class Terminal(object):
 
     def dumb_echo(self, char):
         # Check right bound
-        wx, cx = self.cursor_line_width(char)
+        width = self.cursor_line_width()
+        char_width = self.utf8_charwidth(char)
         # Newline
-        if wx > self.w:
+        if width + char_width > self.w:
             if self.vt100_mode_autowrap:
                 self.ctrl_CR()
                 self.ctrl_LF()
+                width = 0
             else:
-                self.cx = cx - 1
+                # Overwrite the last character
+                self.cx -= 1
+                last = self.screen[self.CHARACTERS][self.w * self.cy + self.cx]
+                width -= self.utf8_charwidth(last)
         if self.vt100_mode_insert:
             self.scroll_line_right(self.cy, self.cx)
         if self.vt100_charset_is_single_shift:
@@ -442,6 +457,8 @@ class Terminal(object):
             array.array('i', [ self.attr ]))
         # After the last column, cx equals the width: the next character wraps
         self.cx += 1
+        # The character set only replaces narrow characters with narrow ones
+        self._line_width = (self.cy, self.cx, width + char_width)
 
     # VT100 CTRL, ESC, CSI handlers
     def vt100_charset_update(self):
@@ -503,6 +520,7 @@ class Terminal(object):
                 if ((state and not self.vt100_mode_alt_screen) or
                     (not state and self.vt100_mode_alt_screen)):
                     self.screen, self.screen2 = self.screen2, self.screen
+                    self._line_width = None
                     self.vt100_saved, self.vt100_saved2 = self.vt100_saved2, self.vt100_saved
                 self.vt100_mode_alt_screen = state
             elif m == '?67':

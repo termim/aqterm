@@ -332,9 +332,8 @@ def test_restore_keeps_pending_wrap(term, save, restore):
     assert row_text(term, 1) == 'y'
 
 
-def test_random_sequences_keep_buffers_intact():
-    rng = random.Random(20261224)
-    term = Terminal(20, 8)
+def random_fragment(rng):
+    """Return random text, a control character, or an escape sequence."""
     finals = '@ABCDEFGHIJKLMPSTWXZ`abcdefghlmnrsux'
     escapes = ['7', '8', 'D', 'E', 'H', 'M', 'N', 'Z', 'c', '=', '>', '#8', '(0', '(B', ')0']
     modes = ['4', '20', '?1', '?3', '?6', '?7', '?40', '?47', '?67']
@@ -343,22 +342,26 @@ def test_random_sequences_keep_buffers_intact():
         numbers = ['', '0', '1', '2', '5', '8', '20', '21', '38', '48', '255', '99999', '4:3']
         return ';'.join(rng.choice(numbers) for _ in range(rng.randrange(5)))
 
-    def fragment():
-        kind = rng.randrange(6)
-        if kind == 0:
-            return ''.join(rng.choice('ab ~\u00e9\u4e2d') for _ in range(rng.randrange(1, 30)))
-        if kind == 1:
-            return rng.choice('\b\t\n\r\x0e\x0f\x18')
-        if kind == 2:
-            return '\x1b' + rng.choice(escapes)
-        if kind == 3:
-            return '\x1b[' + rng.choice(modes) + rng.choice('hl')
-        return '\x1b[' + rng.choice(['', '', '', '?', '=', '>']) + params() + rng.choice(finals)
+    kind = rng.randrange(6)
+    if kind == 0:
+        return ''.join(rng.choice('ab ~\u00e9\u4e2d') for _ in range(rng.randrange(1, 30)))
+    if kind == 1:
+        return rng.choice('\b\t\n\r\x0e\x0f\x18')
+    if kind == 2:
+        return '\x1b' + rng.choice(escapes)
+    if kind == 3:
+        return '\x1b[' + rng.choice(modes) + rng.choice('hl')
+    return '\x1b[' + rng.choice(['', '', '', '?', '=', '>']) + params() + rng.choice(finals)
+
+
+def test_random_sequences_keep_buffers_intact():
+    rng = random.Random(20261224)
+    term = Terminal(20, 8)
 
     for step in range(8000):
         if step % 100 == 0:
             term.set_size(rng.randrange(2, 30), rng.randrange(2, 12))
-        data = fragment().encode()
+        data = random_fragment(rng).encode()
         term.write(data[:rng.randrange(1, len(data) + 1)] if rng.random() < 0.1 else data)
         assert_buffer_sizes(term)
         assert 0 <= term.cx <= term.w and 0 <= term.cy < term.h
@@ -487,3 +490,58 @@ def test_overlong_sequence_can_be_cancelled(term, feed, end):
 def test_set_size_limits(term, size, accepted):
     assert term.set_size(*size) is accepted
     assert (term.w, term.h) == (size if accepted else (80, 24))
+
+
+# Line width
+
+def test_line_width_matches_the_cells_left_of_the_cursor():
+    rng = random.Random(20261224)
+    term = Terminal(20, 8)
+    for step in range(20000):
+        if step % 100 == 0:
+            term.set_size(rng.randrange(2, 30), rng.randrange(2, 12))
+        # Column mode (?3) only works after ?40h, and "!p" is a soft reset
+        extra = rng.choice(['\x1b[?40h\x1b[?3l', '\x1b[!p', '\x1b[?7l', '\x1b[4h'])
+        data = extra if rng.random() < 0.02 else random_fragment(rng)
+        term.write(data.encode())
+        start = term.w * term.cy
+        cells = term.screen[term.CHARACTERS][start:start + term.cx]
+        expected = sum(term.utf8_charwidth(char) for char in cells)
+        assert term.cursor_line_width() == expected, (step, data)
+
+
+@pytest.mark.parametrize('char', ['a', '\u4e2d'])
+def test_cost_of_a_full_line_is_linear(monkeypatch, char):
+    calls = []
+    charwidth = Terminal.utf8_charwidth
+
+    def count(self, c):
+        calls.append(c)
+        return charwidth(self, c)
+
+    monkeypatch.setattr(Terminal, 'utf8_charwidth', count)
+
+    def calls_for(columns):
+        calls.clear()
+        Terminal(columns, 2).write((char * (columns // 2)).encode())
+        return len(calls)
+
+    assert calls_for(400) <= 10 * calls_for(40)
+
+
+@pytest.mark.parametrize('data, rows', [
+    # Wrapping at the right edge
+    ('\u4e2d\u4e2d\u4e2d', ['\u4e2d\u4e2d', '\u4e2d']),
+    ('\u4e2d\u4e2dab', ['\u4e2d\u4e2da', 'b']),
+    # After moving back into the line
+    ('\u4e2d\u4e2d\x1b[1;2Habcd', ['\u4e2dabc', 'd']),
+    # Overwriting narrow characters
+    ('abcd\x1b[1;1H\u4e2d\u4e2dxy', ['\u4e2d\u4e2dxd', 'y']),
+    # Without autowrap, the last character is overwritten
+    ('\x1b[?7l\u4e2d\u4e2dxy', ['\u4e2d\u4e2dy', '']),
+    ('\x1b[?7l\u4e2d\u4e2dx\u4e2dz', ['\u4e2d\u4e2dz', '']),
+])
+def test_wide_characters_at_the_right_edge(feed, data, rows):
+    term = Terminal(5, 3)
+    feed(term, data.encode())
+    assert [row_text(term, y) for y in range(2)] == rows
