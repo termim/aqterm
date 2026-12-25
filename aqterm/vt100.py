@@ -562,8 +562,9 @@ class Terminal(object):
         y0, y1 = self.scroll_area_y0, self.scroll_area_y1
         if y0 > 0:
             self._unmark_row(y0 - 1)
-        if not wrapping:
-            # The row may have continued below the region. Do this before saving it.
+        if not wrapping and y1 < self.h:
+            # The row may have continued below the region. Do this before saving it. The
+            # last row of the screen never has an old mark. Skipping it saves much time.
             self._unmark_row(y1 - 1)
         if y0 == 0 and not self.vt100_mode_alt_screen:
             for y in range(min(n, y1)):
