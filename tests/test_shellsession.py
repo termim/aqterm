@@ -534,3 +534,42 @@ def test_resizing_during_a_long_command_keeps_the_output_above(widget_window, re
         process_events(0.3)
     wait_until(lambda: text_after_output() == 'ready> ' + command)
     assert [line for line in text() if line.isdigit()] == [str(n) for n in range(101, 131)]
+
+
+# Turns on mouse modes, and prints the bytes that arrive as numbers
+READ_MOUSE = '''
+import os, sys, tty
+modes, size = sys.argv[1], int(sys.argv[2])
+tty.setraw(0)
+print(modes + 'ready', end='\\r\\n', flush=True)
+data = b''
+while len(data) < size:
+    data += os.read(0, 100)
+print('got', *data, 'end', end='\\r\\n', flush=True)
+os.read(0, 1)
+'''
+
+
+@pytest.mark.parametrize('modes, col, expected', [
+    ('\x1b[?1002;1006h', 4, b'\x1b[<0;5;3M\x1b[<0;5;3m'),
+    # Encoded as UTF-8, the bytes above 127 would be two bytes each
+    ('\x1b[?1000h', 97, b'\x1b[M \x82#\x1b[M#\x82#'),
+])
+def test_program_gets_mouse_clicks(start, modes, col, expected):
+    program = [sys.executable, '-c', READ_MOUSE, modes, str(len(expected))]
+    window = WidgetWindow(start(program).session)
+    widget = window.widget
+    wait_until(lambda: 'ready' in window.text())
+    assert widget.column_count() > 98
+    pos = QtCore.QPointF((col + 0.5) * widget._char_width, 2.5 * widget._char_height)
+    left, none = QtCore.Qt.MouseButton.LeftButton, QtCore.Qt.MouseButton.NoButton
+    for event_type, buttons in [(QtCore.QEvent.Type.MouseButtonPress, left),
+                                (QtCore.QEvent.Type.MouseButtonRelease, none)]:
+        event = QtGui.QMouseEvent(event_type, pos, pos, left, buttons,
+                                  QtCore.Qt.KeyboardModifier.NoModifier)
+        QtWidgets.QApplication.sendEvent(widget, event)
+    wait_until(lambda: 'end' in window.text())
+    received = re.search(r'got ([\d\s]+) end', window.text()).group(1)
+    assert bytes(map(int, received.split())) == expected
+    window.window.close()
+    window.window.deleteLater()

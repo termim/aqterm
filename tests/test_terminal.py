@@ -3,7 +3,7 @@ import sys
 import time
 
 import pytest
-from qtpy import QtCore, QtGui, QtWidgets
+from qtpy import QtCore, QtGui, QtTest, QtWidgets
 
 from aqterm import constants
 from aqterm.terminal import TerminalWidget
@@ -59,10 +59,11 @@ def press(widget, key, text='', modifiers=QtCore.Qt.KeyboardModifier.NoModifier)
     QtWidgets.QApplication.sendEvent(widget, event)
 
 
-def mouse_event(event_type, x, y, button=QtCore.Qt.MouseButton.LeftButton):
+def mouse_event(event_type, x, y, button=QtCore.Qt.MouseButton.LeftButton, buttons=None,
+                modifiers=QtCore.Qt.KeyboardModifier.NoModifier):
     pos = QtCore.QPointF(x, y)
-    return QtGui.QMouseEvent(event_type, pos, pos, button, button,
-                             QtCore.Qt.KeyboardModifier.NoModifier)
+    return QtGui.QMouseEvent(event_type, pos, pos, button,
+                             button if buttons is None else buttons, modifiers)
 
 
 class FakeClipboard:
@@ -1022,3 +1023,479 @@ def test_deleting_the_widget_with_waiting_output(window, session):
     widget.deleteLater()
     QtWidgets.QApplication.sendPostedEvents(None, QtCore.QEvent.Type.DeferredDelete.value)
     process_events()
+
+
+# Mouse reporting
+
+LEFT = QtCore.Qt.MouseButton.LeftButton
+MIDDLE = QtCore.Qt.MouseButton.MiddleButton
+RIGHT = QtCore.Qt.MouseButton.RightButton
+NO_BUTTON = QtCore.Qt.MouseButton.NoButton
+NO_KEY = QtCore.Qt.KeyboardModifier.NoModifier
+SHIFT = QtCore.Qt.KeyboardModifier.ShiftModifier
+CTRL = QtCore.Qt.KeyboardModifier.ControlModifier
+ALT = QtCore.Qt.KeyboardModifier.AltModifier
+
+DRAGS = b'\x1b[?1002h'
+SGR_DRAGS = b'\x1b[?1002;1006h'
+
+
+class Mouse:
+    """Send the events that Qt sends for a real mouse. Positions are cells."""
+
+    def __init__(self, widget):
+        self.widget = widget
+        self.held = NO_BUTTON
+
+    def _send(self, event_type, cell, button, modifiers):
+        event = mouse_event(event_type, *cell_center(self.widget, *cell), button, self.held,
+                            modifiers)
+        QtWidgets.QApplication.sendEvent(self.widget, event)
+
+    def press(self, cell, button=LEFT, modifiers=NO_KEY,
+              event_type=QtCore.QEvent.Type.MouseButtonPress):
+        self.held |= button
+        self._send(event_type, cell, button, modifiers)
+
+    def release(self, cell, button=LEFT, modifiers=NO_KEY):
+        self.held &= ~button
+        self._send(QtCore.QEvent.Type.MouseButtonRelease, cell, button, modifiers)
+
+    def move(self, cell, modifiers=NO_KEY):
+        self._send(QtCore.QEvent.Type.MouseMove, cell, NO_BUTTON, modifiers)
+
+    def click(self, cell, button=LEFT, modifiers=NO_KEY):
+        self.press(cell, button, modifiers)
+        self.release(cell, button, modifiers)
+
+
+@pytest.fixture
+def mouse(widget, clipboard):
+    return Mouse(widget)
+
+
+def scroll_back(widget):
+    show(widget, numbered_lines(0, 100))
+    widget.scrollBar.setValue(0)
+
+
+def end_session(widget):
+    widget.session.sessionClosed.emit(None)
+
+
+# Who gets the mouse: data from the program, the option, an action, a key, and the answer
+MOUSE_OWNERS = [
+    pytest.param(b'', True, None, NO_KEY, False, id='tracking off'),
+    pytest.param(b'\x1b[?1006h', True, None, NO_KEY, False, id='only the format'),
+    pytest.param(SGR_DRAGS, False, None, NO_KEY, False, id='option off'),
+    pytest.param(SGR_DRAGS, True, end_session, NO_KEY, False, id='session ended'),
+    pytest.param(SGR_DRAGS, True, None, SHIFT, False, id='shift'),
+    pytest.param(SGR_DRAGS, True, None, SHIFT | CTRL, False, id='shift and ctrl'),
+    pytest.param(SGR_DRAGS, True, scroll_back, NO_KEY, False, id='scrolled back'),
+    pytest.param(SGR_DRAGS, True, None, NO_KEY, True, id='program'),
+    pytest.param(SGR_DRAGS, True, None, ALT, True, id='program with alt'),
+]
+
+
+@pytest.mark.parametrize('data, option, action, modifiers, program', MOUSE_OWNERS)
+def test_who_gets_the_buttons(widget, session, mouse, data, option, action, modifiers, program):
+    show(widget, b'some text\r\n' + data)
+    widget.mouse_reporting = option
+    if action:
+        action(widget)
+    mouse.press((1, 0), modifiers=modifiers)
+    mouse.move((4, 0), modifiers=modifiers)
+    mouse.release((4, 0), modifiers=modifiers)
+    assert len(session.written) == (3 if program else 0)
+    assert bool(widget._selection) is not program
+
+
+def test_mouse_reporting_option(window, session):
+    widget = create_widget(window, session, mouse_reporting=False)
+    show(widget, SGR_DRAGS)
+    Mouse(widget).click((0, 0))
+    assert session.written == []
+    widget.mouse_reporting = True
+    Mouse(widget).click((0, 0))
+    assert session.written == [b'\x1b[<0;1;1M', b'\x1b[<0;1;1m']
+
+
+def test_mouse_reporting_is_on_by_default(widget):
+    assert widget.mouse_reporting is True
+
+
+@pytest.mark.parametrize('data, expected', [
+    (SGR_DRAGS, [b'\x1b[<2;3;2M', b'\x1b[<34;4;2M', b'\x1b[<34;6;5M', b'\x1b[<2;6;5m']),
+    (DRAGS, [b'\x1b[M"#"', b'\x1b[MB$"', b'\x1b[MB&%', b'\x1b[M#&%']),
+    (b'\x1b[?1000h', [b'\x1b[M"#"', b'\x1b[M#&%']),
+])
+def test_drag_is_reported(widget, session, mouse, data, expected):
+    show(widget, data)
+    mouse.press((2, 1), RIGHT)
+    for cell in [(2, 1), (3, 1), (3, 1), (5, 4), (5, 4)]:
+        mouse.move(cell)
+    mouse.release((5, 4), RIGHT)
+    mouse.move((7, 7))
+    assert session.written == expected
+
+
+def test_modifiers_are_reported(widget, session, mouse):
+    show(widget, SGR_DRAGS)
+    mouse.press((0, 0), modifiers=CTRL)
+    mouse.move((1, 0), modifiers=ALT)
+    mouse.release((1, 0), modifiers=CTRL | ALT)
+    assert session.written == [b'\x1b[<16;1;1M', b'\x1b[<40;2;1M', b'\x1b[<24;2;1m']
+
+
+def test_drag_outside_the_widget(widget, session, mouse):
+    show(widget, SGR_DRAGS)
+    mouse.press((1, 1))
+    mouse.move((-5, -3))
+    mouse.move((-8, -3))
+    mouse.move((500, 500))
+    mouse.release((600, 600))
+    end = b'%d;%d' % (widget.column_count(), widget.row_count())
+    assert session.written == [b'\x1b[<0;2;2M', b'\x1b[<32;1;1M', b'\x1b[<32;' + end + b'M',
+                               b'\x1b[<0;' + end + b'm']
+
+
+def test_two_buttons(widget, session, mouse):
+    show(widget, SGR_DRAGS)
+    mouse.press((0, 0), LEFT)
+    mouse.press((0, 0), RIGHT)
+    mouse.move((1, 0))
+    mouse.release((1, 0), RIGHT)
+    mouse.move((2, 0))
+    mouse.release((2, 0), LEFT)
+    assert session.written == [b'\x1b[<0;1;1M', b'\x1b[<2;1;1M', b'\x1b[<34;2;1M',
+                               b'\x1b[<2;2;1m', b'\x1b[<32;3;1M', b'\x1b[<0;3;1m']
+
+
+def turn_option_off(widget):
+    widget.mouse_reporting = False
+
+
+@pytest.mark.parametrize('action, modifiers', [
+    (None, SHIFT), (turn_option_off, NO_KEY), (scroll_back, NO_KEY),
+])
+def test_program_keeps_its_drag(widget, session, mouse, action, modifiers):
+    show(widget, b'some text' + SGR_DRAGS)
+    mouse.press((0, 0))
+    if action:
+        action(widget)
+    mouse.move((3, 0), modifiers=modifiers)
+    mouse.release((3, 0), modifiers=modifiers)
+    assert len(session.written) == 3
+    assert not widget._selection
+
+
+def test_user_keeps_a_drag_after_releasing_shift(widget, session, mouse, clipboard):
+    show(widget, b'some text' + SGR_DRAGS)
+    drag_start, drag_end = (0, 0), (3, 0)
+    mouse.press(drag_start, modifiers=SHIFT)
+    mouse.move(drag_end)
+    mouse.release(drag_end)
+    assert session.written == []
+    assert clipboard.content.startswith('som')
+
+
+def test_tracking_turned_off_during_a_drag(widget, session, mouse):
+    show(widget, b'some text' + SGR_DRAGS)
+    mouse.press((0, 0))
+    show(widget, b'\x1b[?1002l')
+    mouse.move((3, 0))
+    mouse.release((3, 0))
+    assert len(session.written) == 1
+    assert not widget._selection
+
+
+def test_session_ends_during_a_drag(widget, session, mouse, caplog):
+    show(widget, b'some text' + SGR_DRAGS)
+    mouse.press((0, 0))
+    end_session(widget)
+    session.written.clear()
+    caplog.set_level('DEBUG')
+    mouse.move((3, 0))
+    mouse.move((4, 0))
+    mouse.release((4, 0))
+    assert session.written == []
+    assert caplog.records == []
+    assert not widget._selection
+
+
+def test_session_that_ends_during_a_report(widget, session, mouse, monkeypatch):
+    show(widget, SGR_DRAGS)
+    monkeypatch.setattr(session, 'write', lambda data: session.sessionClosed.emit(None))
+    mouse.press((0, 0))
+    mouse.move((3, 0))
+    mouse.release((3, 0))
+    assert widget.session is None
+
+
+def test_last_output_turns_tracking_on(widget, session, mouse, clipboard):
+    session.dataReceived.emit(b'some text' + SGR_DRAGS)
+    end_session(widget)
+    wait_until_shown(widget)
+    widget.repaint()
+    mouse.press((0, 0))
+    mouse.move((3, 0))
+    assert session.written == []
+    assert clipboard.content.startswith('som')
+
+
+def test_reported_middle_click_does_not_paste(widget, session, mouse, clipboard):
+    clipboard.content = 'pasted'
+    show(widget, SGR_DRAGS)
+    mouse.click((0, 0), MIDDLE)
+    assert session.written == [b'\x1b[<1;1;1M', b'\x1b[<1;1;1m']
+    mouse.click((0, 0), MIDDLE, SHIFT)
+    assert session.written[2:] == [b'pasted']
+
+
+def test_other_buttons_are_not_reported(widget, session, mouse):
+    show(widget, SGR_DRAGS)
+    mouse.click((0, 0), QtCore.Qt.MouseButton.BackButton)
+    assert session.written == []
+
+
+def test_mouse_reports_are_not_logged(widget, mouse, caplog):
+    show(widget, SGR_DRAGS)
+    caplog.set_level('DEBUG')
+    mouse.press((0, 0))
+    mouse.move((1, 0))
+    mouse.release((1, 0))
+    assert caplog.records == []
+
+
+def test_lost_release_is_sent_later(widget, session, mouse, clipboard):
+    show(widget, b'some text' + SGR_DRAGS)
+    mouse.press((5, 2))
+    mouse.move((6, 2))
+    mouse.held = NO_BUTTON   # a dialog got the release
+    session.written.clear()
+    mouse.press((0, 0), modifiers=SHIFT)
+    assert session.written == [b'\x1b[<0;7;3m']
+    mouse.move((3, 0), modifiers=SHIFT)
+    assert len(session.written) == 1
+    assert clipboard.content.startswith('som')
+
+
+def test_lost_release_before_a_movement(widget, session, mouse):
+    show(widget, SGR_DRAGS)
+    mouse.press((5, 2), LEFT)
+    mouse.press((5, 2), RIGHT)
+    mouse.held = RIGHT
+    session.written.clear()
+    mouse.move((6, 2))
+    assert session.written == [b'\x1b[<0;6;3m', b'\x1b[<34;7;3M']
+
+
+def test_position_just_before_the_edge_of_a_cell(widget, session):
+    show(widget, SGR_DRAGS)
+    x, y = 3 * widget._char_width - 0.1, 2 * widget._char_height - 0.1
+    event = mouse_event(QtCore.QEvent.Type.MouseButtonPress, x, y)
+    QtWidgets.QApplication.sendEvent(widget, event)
+    assert session.written == [b'\x1b[<0;3;2M']
+
+
+def test_reported_press_removes_the_selection_at_once(widget, mouse, monkeypatch):
+    show(widget, b'some text' + SGR_DRAGS)
+    mouse.press((0, 0), modifiers=SHIFT)
+    mouse.move((3, 0), modifiers=SHIFT)
+    mouse.release((3, 0), modifiers=SHIFT)
+    assert widget._selection
+    updates = []
+    monkeypatch.setattr(widget, 'update', lambda: updates.append(widget._selection))
+    mouse.press((5, 5))
+    assert updates == [None]
+
+
+@pytest.fixture
+def legacy_widget(widget, mouse):
+    """A widget that is wider than the legacy format can express."""
+    widget.resize(260 * widget._char_width, 600)
+    QtWidgets.QApplication.processEvents()
+    assert widget.column_count() > 231
+    show(widget, DRAGS)
+    return widget
+
+
+def test_legacy_press_past_the_limit(legacy_widget, session, mouse):
+    mouse.press((223, 0))
+    mouse.move((10, 0))
+    mouse.release((10, 0))
+    mouse.click((223, 0), RIGHT)
+    assert session.written == []
+    assert not legacy_widget._selection
+
+
+def test_legacy_drag_past_the_limit(legacy_widget, session, mouse):
+    mouse.press((219, 0))
+    for col in range(220, 231):
+        mouse.move((col, 0))
+    mouse.release((230, 0))
+    columns = [report[4] - 32 for report in session.written]
+    assert columns == [220, 221, 222, 223, 223]
+
+
+class MenuWidget(TerminalWidget):
+    """Record each context menu that would open."""
+
+    def __init__(self, *args, **options):
+        self.menus = []
+        super().__init__(*args, **options)
+        self.customContextMenuRequested.connect(lambda pos: self.menus.append('signal'))
+
+    def contextMenuEvent(self, event):
+        self.menus.append(event.reason())
+
+
+POLICIES = [QtCore.Qt.ContextMenuPolicy.DefaultContextMenu,
+            QtCore.Qt.ContextMenuPolicy.CustomContextMenu]
+
+
+@pytest.fixture(params=POLICIES)
+def menu_widget(window, session, request):
+    widget = MenuWidget(session, parent=window)
+    widget.setContextMenuPolicy(request.param)
+    widget.resize(800, 600)
+    widget.show()
+    QtWidgets.QApplication.processEvents()
+    return widget
+
+
+def click_in_window(widget, x, y, button, modifiers=NO_KEY):
+    """Let Qt create the events, including the one for the context menu."""
+    window = widget.window().windowHandle()
+    QtTest.QTest.mouseClick(window, button, modifiers, QtCore.QPoint(x, y))
+    QtWidgets.QApplication.processEvents()
+
+
+def test_reported_right_click_opens_no_menu(menu_widget, session):
+    click_in_window(menu_widget, 50, 50, RIGHT)
+    without_tracking = list(menu_widget.menus)
+    assert without_tracking
+    menu_widget.menus.clear()
+
+    show(menu_widget, SGR_DRAGS)
+    click_in_window(menu_widget, 50, 50, RIGHT)
+    assert menu_widget.menus == []
+    assert len(session.written) == 2
+
+    keyboard = QtGui.QContextMenuEvent(QtGui.QContextMenuEvent.Reason.Keyboard,
+                                       QtCore.QPoint(50, 50))
+    QtWidgets.QApplication.sendEvent(menu_widget, keyboard)
+    assert len(menu_widget.menus) == 1
+    menu_widget.menus.clear()
+
+    click_in_window(menu_widget, 50, 50, RIGHT, SHIFT)
+    assert menu_widget.menus == without_tracking
+    assert len(session.written) == 2
+
+
+def test_right_click_on_the_scroll_bar_is_not_reported(widget, session):
+    show(widget, SGR_DRAGS)
+    click_in_window(widget, widget.width() - 5, 100, RIGHT)
+    assert session.written == []
+
+
+def test_double_click_is_reported_as_two_clicks(widget, session, clipboard):
+    show(widget, b'word' + SGR_DRAGS)
+    for _ in range(2):
+        click_in_window(widget, 1, 1, LEFT)
+    assert session.written == [b'\x1b[<0;1;1M', b'\x1b[<0;1;1m'] * 2
+    assert clipboard.content == ''
+
+
+def test_double_click_event_is_reported(widget, session, mouse):
+    show(widget, b'word' + SGR_DRAGS)
+    mouse.press((0, 0), event_type=QtCore.QEvent.Type.MouseButtonDblClick)
+    mouse.release((0, 0))
+    assert session.written == [b'\x1b[<0;1;1M', b'\x1b[<0;1;1m']
+    assert not widget._selection
+
+
+# Mouse wheel reporting
+
+def turn_wheel(widget, delta, cell=(0, 0), modifiers=NO_KEY):
+    pos = QtCore.QPointF(*cell_center(widget, *cell))
+    event = QtGui.QWheelEvent(pos, pos, QtCore.QPoint(), QtCore.QPoint(0, delta),
+                              NO_BUTTON, modifiers, QtCore.Qt.ScrollPhase.NoScrollPhase, False)
+    event.ignore()
+    QtWidgets.QApplication.sendEvent(widget, event)
+    return event
+
+
+WHEEL_UP = b'\x1b[<64;1;1M'
+WHEEL_DOWN = b'\x1b[<65;1;1M'
+
+
+@pytest.mark.parametrize('deltas, expected', [
+    ([120], [WHEEL_UP]),
+    ([-120], [WHEEL_DOWN]),
+    ([240], [WHEEL_UP] * 2),
+    ([-360], [WHEEL_DOWN] * 3),
+    ([40, 40], []),
+    ([40, 40, 40], [WHEEL_UP]),
+    ([-50, -50, -50, -90], [WHEEL_DOWN] * 2),
+    ([200, 40], [WHEEL_UP] * 2),
+    ([80, -80, -40], [WHEEL_DOWN]),
+    ([80, -80, 80], []),
+    ([60, 0, 60], [WHEEL_UP]),      # 0 is a sideways movement
+    ([-60, 0, -60], [WHEEL_DOWN]),
+])
+def test_wheel_steps(widget, session, deltas, expected):
+    show(widget, SGR_DRAGS)
+    for delta in deltas:
+        assert turn_wheel(widget, delta).isAccepted()
+    assert session.written == expected
+
+
+def test_wheel_report_has_the_position_and_modifiers(widget, session):
+    show(widget, SGR_DRAGS)
+    turn_wheel(widget, 120, (4, 2), ALT)
+    show(widget, b'\x1b[?1006l')
+    turn_wheel(widget, -120, (4, 2))
+    assert session.written == [b'\x1b[<72;5;3M', b'\x1b[Ma%#']
+
+
+@pytest.mark.parametrize('data, option, action, modifiers, program', MOUSE_OWNERS)
+def test_who_gets_the_wheel(widget, session, data, option, action, modifiers, program):
+    show(widget, numbered_lines(0, 200) + data)
+    widget.mouse_reporting = option
+    if action:
+        action(widget)
+    # Turn the wheel in a direction in which the history can scroll
+    before = widget.scrollBar.value()
+    turn_wheel(widget, -120 if before == 0 else 120, modifiers=modifiers)
+    assert len(session.written) == (1 if program else 0)
+    assert (widget.scrollBar.value() == before) is program
+
+
+def test_ctrl_wheel_zooms_with_tracking(widget, session):
+    show(widget, SGR_DRAGS)
+    size = widget.font().pointSize()
+    turn_wheel(widget, 120, modifiers=CTRL)
+    assert widget.font().pointSize() == size + 1
+    turn_wheel(widget, -120, modifiers=CTRL)
+    assert widget.font().pointSize() == size
+    assert session.written == []
+
+
+def test_program_gets_the_wheel_again_at_the_newest_line(widget, session):
+    show(widget, numbered_lines(0, 200) + SGR_DRAGS)
+    turn_wheel(widget, 120, modifiers=SHIFT)
+    turn_wheel(widget, -120)
+    assert session.written == []
+    assert widget.scrollBar.value() == widget.scrollBar.maximum()
+    turn_wheel(widget, -120)
+    assert session.written == [WHEEL_DOWN]
+
+
+@pytest.mark.parametrize('modifiers', [SHIFT, CTRL])
+def test_small_wheel_steps_are_forgotten_when_the_user_gets_the_wheel(widget, session, modifiers):
+    show(widget, SGR_DRAGS)
+    turn_wheel(widget, -80)
+    turn_wheel(widget, -40, modifiers=modifiers)
+    turn_wheel(widget, -40)
+    assert session.written == []

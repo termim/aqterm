@@ -61,6 +61,16 @@ class TerminalWidget(QtWidgets.QWidget):
        QtCore.Qt.Key.Key_F12:  "~l",
     }
 
+    # The buttons that can be reported to the program
+    MOUSE_BUTTONS = {
+        QtCore.Qt.MouseButton.LeftButton: constants.MOUSE_LEFT,
+        QtCore.Qt.MouseButton.MiddleButton: constants.MOUSE_MIDDLE,
+        QtCore.Qt.MouseButton.RightButton: constants.MOUSE_RIGHT,
+    }
+
+    # Qt reports a normal step of the mouse wheel as this number of units
+    WHEEL_STEP = 120
+
     sessionClosed = QtCore.Signal()
 
     # Output is processed in slices, so that Qt can handle other events in between
@@ -73,7 +83,8 @@ class TerminalWidget(QtWidgets.QWidget):
     PAUSE_SIZE = 32 * 1024
     RESUME_SIZE = 8 * 1024
 
-    def __init__(self, session, scheme = None, parent=None, keep_text_on_resize=True):
+    def __init__(self, session, scheme = None, parent=None, keep_text_on_resize=True,
+                 mouse_reporting=True):
         QtWidgets.QWidget.__init__(self, parent)
 
         self.parent().setTabOrder(self, self)
@@ -93,6 +104,13 @@ class TerminalWidget(QtWidgets.QWidget):
         self._cursor_row = 0
         self._press_pos = None
         self._selection = None
+        # Send the mouse to programs that ask for it. This can be changed at any time.
+        self.mouse_reporting = mouse_reporting
+        self._reported_buttons = []       # held buttons that the program knows about
+        self._reported_cell = None        # the last cell of the mouse while they are held
+        self._reported_move = b''         # the last movement that was sent for them
+        self._program_got_right_press = False
+        self._wheel_rest = 0              # part of a wheel step that is not reported yet
         self._clipboard = QtWidgets.QApplication.clipboard()
         self._has_layout = False
 
@@ -630,8 +648,29 @@ class TerminalWidget(QtWidgets.QWidget):
         if key in (QtCore.Qt.Key.Key_Enter, QtCore.Qt.Key.Key_Return):
             self.return_pressed.emit()
 
+    def _report_wheel(self, event):
+        delta = event.angleDelta().y()
+        if delta * self._wheel_rest < 0:
+            # The direction has changed
+            self._wheel_rest = 0
+        # Touchpads can send many small steps
+        self._wheel_rest += delta
+        button = constants.MOUSE_WHEEL_UP if self._wheel_rest > 0 else constants.MOUSE_WHEEL_DOWN
+        steps = int(self._wheel_rest / self.WHEEL_STEP)   # rounds toward zero
+        self._wheel_rest -= steps * self.WHEEL_STEP
+        report = self.terminal.mouse_report('press', button, *self._event_cell(event),
+                                            self._mouse_modifiers(event))
+        for _ in range(abs(steps)):
+            self._send_mouse_report(report)
+
     def wheelEvent(self, event):
-        if event.modifiers() == QtCore.Qt.ControlModifier:
+        zoom = event.modifiers() == QtCore.Qt.ControlModifier
+        if not zoom and self._mouse_belongs_to_program(event):
+            self._report_wheel(event)
+            event.accept()
+            return
+        self._wheel_rest = 0
+        if zoom:
             delta = event.angleDelta().y()
             if delta > 0:
                 self.zoom_in()
@@ -646,7 +685,108 @@ class TerminalWidget(QtWidgets.QWidget):
                 self.scrollBar.setValue(self.scrollBar.value() + 3)
             event.accept()
 
+    # ------------------ Mouse reporting
+    def _mouse_belongs_to_program(self, event):
+        """Decide who gets a new press or wheel step: the program or the user."""
+        if not (self.mouse_reporting and self.terminal.vt100_mode_mouse):
+            return False
+        # A program can end without turning tracking off
+        if self.session is None:
+            return False
+        if event.modifiers() & QtCore.Qt.KeyboardModifier.ShiftModifier:
+            return False
+        if self.scrollBar.maximum() != self._history_index:
+            return False
+        # The scroll bar passes some presses on to this widget
+        return not self.scrollBar.geometry().contains(event.position().toPoint())
+
+    def _event_cell(self, event):
+        """Return the column and row of the cell under the mouse, limited to the screen."""
+        # event.pos() can round to the next cell
+        pos = event.position()
+        col, row = self._pixel2cell(math.floor(pos.x()), math.floor(pos.y()))
+        return (max(0, min(col, self.terminal.w - 1)), max(0, min(row, self.terminal.h - 1)))
+
+    @staticmethod
+    def _mouse_modifiers(event):
+        modifiers = event.modifiers()
+        result = 0
+        if modifiers & QtCore.Qt.KeyboardModifier.ShiftModifier:
+            result += constants.MOUSE_SHIFT
+        if modifiers & QtCore.Qt.KeyboardModifier.AltModifier:
+            result += constants.MOUSE_ALT
+        if modifiers & QtCore.Qt.KeyboardModifier.ControlModifier:
+            result += constants.MOUSE_CTRL
+        return result
+
+    def _send_mouse_report(self, report):
+        # The session can end during a drag. _write() would log each movement then.
+        if report and self.session is not None:
+            self._write(report)
+
+    def _report_press(self, event):
+        """Send a press to the program. Return False if it belongs to the user."""
+        self._report_lost_releases(event)
+        qt_button = event.button()
+        button = self.MOUSE_BUTTONS.get(qt_button)
+        to_program = button is not None and self._mouse_belongs_to_program(event)
+        if qt_button == QtCore.Qt.MouseButton.RightButton:
+            self._program_got_right_press = to_program
+        if not to_program:
+            return False
+
+        self._press_pos = None
+        if self._selection:
+            self._selection = None
+            self.update()
+        cell = self._event_cell(event)
+        report = self.terminal.mouse_report('press', button, *cell, self._mouse_modifiers(event))
+        # Without a press, the program must not get the rest of the click either
+        if report:
+            self._reported_buttons.append(qt_button)
+            self._reported_cell = cell
+            self._reported_move = b''
+            self._send_mouse_report(report)
+        return True
+
+    def _report_release(self, qt_button, cell, modifiers=0):
+        self._reported_buttons.remove(qt_button)
+        button = self.MOUSE_BUTTONS[qt_button]
+        self._send_mouse_report(self.terminal.mouse_report('release', button, *cell, modifiers))
+
+    def _report_lost_releases(self, event):
+        """Release buttons that are not held any more, before a press or a movement.
+
+        The widget gets no release if a dialog opens while a button is held.
+        """
+        for qt_button in list(self._reported_buttons):
+            # A button that is pressed now cannot have been held before
+            if qt_button == event.button() or not event.buttons() & qt_button:
+                self._report_release(qt_button, self._reported_cell)
+
+    def _report_move(self, event):
+        cell = self._event_cell(event)
+        if cell == self._reported_cell:
+            return
+        self._reported_cell = cell
+        button = self.MOUSE_BUTTONS[self._reported_buttons[-1]]
+        report = self.terminal.mouse_report('move', button, *cell, self._mouse_modifiers(event))
+        # The legacy format gives the same position for all cells past its limit
+        if report != self._reported_move:
+            self._reported_move = report
+            self._send_mouse_report(report)
+
+    def event(self, event):
+        # Besides contextMenuEvent(), Qt can emit a signal or ask the parent for a menu
+        if (event.type() == QtCore.QEvent.Type.ContextMenu and self._program_got_right_press
+                and event.reason() == QtGui.QContextMenuEvent.Reason.Mouse):
+            event.accept()
+            return True
+        return super().event(event)
+
     def mousePressEvent(self, event):
+        if self._report_press(event):
+            return
         button = event.button()
         if button == QtCore.Qt.RightButton:
             ctx_event = QtGui.QContextMenuEvent(QtGui.QContextMenuEvent.Mouse, event.pos())
@@ -662,7 +802,10 @@ class TerminalWidget(QtWidgets.QWidget):
             self._paste(QtGui.QClipboard.Selection)
             #self.update()
 
-    def mouseReleaseEvent(self, QMouseEvent):
+    def mouseReleaseEvent(self, event):
+        if event.button() in self._reported_buttons:
+            self._report_release(event.button(), self._event_cell(event),
+                                 self._mouse_modifiers(event))
         self.update()
 
     def _selection_rects(self, start_pos, end_pos):
@@ -722,6 +865,10 @@ class TerminalWidget(QtWidgets.QWidget):
         return self._rows
 
     def mouseMoveEvent(self, event):
+        self._report_lost_releases(event)
+        if self._reported_buttons:
+            self._report_move(event)
+            return
         if self._press_pos and self._text and self.rect().contains(event.pos()):
             move_pos = event.pos()
             self._selection = self._selection_rects(self._press_pos, move_pos)
@@ -734,6 +881,9 @@ class TerminalWidget(QtWidgets.QWidget):
             self.update()
 
     def mouseDoubleClickEvent(self, event):
+        # For the program, this is the second press
+        if self._report_press(event):
+            return
         self._press_pos = None
         if not self._text:
             return
