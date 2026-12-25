@@ -1,9 +1,11 @@
 
+import argparse
 import asyncio
 import functools
 import logging
 import signal
 import sys
+from pathlib import Path
 from typing import Optional
 
 import qasync
@@ -11,19 +13,35 @@ from qasync import QEventLoop, asyncClose, asyncSlot
 
 from qtpy import API_NAME, QtGui, QtCore, QtWidgets
 
-from aqterm.asyncsshsession import SSHClientSession
 from aqterm.terminal import TerminalWidget
 from aqterm.schemes import ColorScheme
 
 logger = logging.getLogger(__name__)
 
+ICON = Path(__file__).with_name("aqterm.svg")
+
+
+async def create_session(ssh_host):
+    """Open a shell on an SSH host, or on this computer if ssh_host is None."""
+    # Import only what is needed. Local shells do not work on Windows, but SSH does.
+    if ssh_host is None:
+        from aqterm.shellsession import ShellClientSession
+        logger.debug("Opening a local shell")
+        return await ShellClientSession.create_session()
+
+    from aqterm.asyncsshsession import SSHClientSession
+    logger.debug("Opening a shell over SSH")
+    return await SSHClientSession.create_session(host=ssh_host)
+
 
 class MainWindow(QtWidgets.QMainWindow):
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, ssh_host=None):
         super().__init__(parent)
 
-        self.terminals = TabbedTerminal(self)
+        self.setWindowIcon(QtGui.QIcon(str(ICON)))
+
+        self.terminals = TabbedTerminal(self, ssh_host)
         self.setCentralWidget(self.terminals)
 
         menu = self.menuBar().addMenu("&Options")
@@ -57,8 +75,10 @@ class MainWindow(QtWidgets.QMainWindow):
 
 class TabbedTerminal(QtWidgets.QTabWidget):
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, ssh_host=None):
         super(TabbedTerminal, self).__init__(parent)
+
+        self._ssh_host = ssh_host
 
         self.setWindowTitle("Terminal")
         self.setTabPosition(QtWidgets.QTabWidget.TabPosition.South)
@@ -112,12 +132,7 @@ class TabbedTerminal(QtWidgets.QTabWidget):
         """
         Create session
         """
-        session = await SSHClientSession.create_session(
-                host='localhost',
-                program='/usr/bin/bash',
-                term_type='xterm-color',
-                term_size=(80, 24)
-            )
+        session = await create_session(self._ssh_host)
         term = TerminalWidget(session, parent = self)
         if self.color_schema:
             term.setColorScheme(self.color_schema)
@@ -138,14 +153,30 @@ class TabbedTerminal(QtWidgets.QTabWidget):
 
 
 
+def parse_args():
+    """Return the options of the demo, and the arguments for Qt."""
+    parser = argparse.ArgumentParser(
+        description="Terminal demo. Other options, such as -platform, are passed to Qt.",
+        allow_abbrev=False)
+    parser.add_argument('--ssh', metavar='HOST',
+                        help="open shells on this host instead of on this computer")
+    options, qt_args = parser.parse_known_args()
+    return options, [sys.argv[0], *qt_args]
+
+
+def create_application(argv):
+    return QtWidgets.QApplication(argv)
+
+
 def main():
 
-    app = QtWidgets.QApplication(sys.argv)
+    options, qt_args = parse_args()
+    app = create_application(qt_args)
 
     app_close_event = asyncio.Event()
     app.aboutToQuit.connect(app_close_event.set)
 
-    win = MainWindow()
+    win = MainWindow(ssh_host=options.ssh)
     win.resize(800, 600)
     win.show()
 

@@ -1,0 +1,509 @@
+import asyncio
+import contextlib
+import gc
+import hashlib
+import os
+import re
+import signal
+import sys
+import time
+
+import pytest
+from qtpy import QtCore, QtGui, QtWidgets
+
+if sys.platform == 'win32':
+    pytest.skip('needs POSIX terminals', allow_module_level=True)
+
+from aqterm.shellsession import ShellClientSession
+from aqterm.terminal import TerminalWidget
+
+TIMEOUT = 10
+BASH = ['bash', '--norc', '--noprofile']
+
+# Keeps the terminal open after the shell has exited, and ignores its hangup signal
+BACKGROUND = '(trap "" HUP; echo pid $BASHPID; exec %s) & sleep 0.2; echo done'
+
+
+@pytest.fixture(autouse=True)
+def isolated(qapp, shell_home):
+    pass
+
+
+class Recorder:
+    """Record what a session reports."""
+
+    def __init__(self, session):
+        self.session = session
+        self.chunks = []
+        self.closed = []
+        session.dataReceived.connect(self.chunks.append)
+        session.sessionClosed.connect(self.closed.append)
+
+    @property
+    def output(self):
+        return b''.join(self.chunks)
+
+
+def wait_until(condition, timeout=TIMEOUT):
+    deadline = time.monotonic() + timeout
+    while not condition():
+        assert time.monotonic() < deadline, 'The condition did not become true'
+        QtWidgets.QApplication.processEvents()
+        time.sleep(0.001)
+
+
+def process_events(seconds):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        QtWidgets.QApplication.processEvents()
+        time.sleep(0.001)
+
+
+@pytest.fixture
+def start():
+    recorders = []
+
+    def start(program=None, **options):
+        session = asyncio.run(ShellClientSession.create_session(program, **options))
+        recorders.append(Recorder(session))
+        return recorders[-1]
+
+    yield start
+    for recorder in recorders:
+        recorder.session.close()
+    wait_until(lambda: all(recorder.closed for recorder in recorders))
+
+
+def run_python(start, code, **options):
+    recorder = start([sys.executable, '-c', code], **options)
+    wait_until(lambda: recorder.closed)
+    return recorder.output.decode().split()
+
+
+def open_files():
+    return len(os.listdir('/dev/fd'))
+
+
+def test_all_output_arrives_before_the_end(start):
+    recorder = start(BASH + ['-c', 'seq 1 20000'])
+    size_at_end = []
+    recorder.session.sessionClosed.connect(
+        lambda exc: size_at_end.append(len(recorder.output)))
+    wait_until(lambda: recorder.closed)
+    expected = b''.join(b'%d\r\n' % i for i in range(1, 20001))
+    assert recorder.output == expected
+    assert size_at_end == [len(expected)]
+    assert recorder.closed == [None]
+    assert all(type(chunk) is bytes for chunk in recorder.chunks)
+
+
+def test_default_program_is_bash(start):
+    recorder = start()
+    recorder.session.write(b'echo "<$BASH_VERSION>"; exit\n')
+    wait_until(lambda: recorder.closed)
+    assert re.search(rb'<\d+\.\d+', recorder.output)
+
+
+def test_program_can_be_a_path_with_spaces(start, tmp_path):
+    program = tmp_path / 'my shell'
+    program.write_text('#!/bin/sh\necho "started $#"\n')
+    program.chmod(0o755)
+    for value in [str(program), program, [program]]:
+        recorder = start(value)
+        wait_until(lambda: recorder.closed)
+        assert recorder.output == b'started 0\r\n'
+
+
+def test_program_controls_its_terminal(start):
+    # Bash would repair a missing controlling terminal itself
+    code = 'import os; print(os.tcgetpgrp(0) == os.getpid(), os.isatty(1), os.isatty(2))'
+    assert run_python(start, code) == ['True', 'True', 'True']
+
+
+SHOW_SETTINGS = '''
+import os
+print(os.environ['TERM'], *os.get_terminal_size(0), os.getcwd(), os.environ.get('NAME'),
+      os.environ.get('LINES'), os.environ.get('COLUMNS'))
+'''
+
+
+def test_default_settings(start, monkeypatch):
+    monkeypatch.setenv('NAME', 'inherited')
+    monkeypatch.setenv('LINES', '5')
+    monkeypatch.setenv('COLUMNS', '5')
+    assert run_python(start, SHOW_SETTINGS) == [
+        'xterm-color', '80', '24', os.getcwd(), 'inherited', 'None', 'None']
+
+
+def test_custom_settings(start, tmp_path):
+    env = {'NAME': 'custom', 'TERM': 'other'}
+    # A long path must not wrap in the output
+    settings = run_python(start, SHOW_SETTINGS, term_type='vt100', term_size=(300, 40),
+                          cwd=tmp_path, env=env)
+    assert settings == ['vt100', '300', '40', os.path.realpath(tmp_path), 'custom', 'None',
+                        'None']
+    assert env == {'NAME': 'custom', 'TERM': 'other'}
+
+
+def test_resize(start):
+    recorder = start(BASH + ['-c', 'read; stty size'])
+    recorder.session.resize(100, 30, 800, 600)
+    recorder.session.write(b'\n')
+    wait_until(lambda: recorder.closed)
+    assert b'30 100' in recorder.output
+
+
+def test_erase_removes_a_whole_character(start):
+    # The terminal edits this line itself, because "read" does not
+    recorder = start(BASH + ['-c', 'IFS= read -r line; printf %s "$line" | od -An -tx1'])
+    recorder.session.write('\u00e9\x7fa\n'.encode())
+    wait_until(lambda: recorder.closed)
+    assert recorder.output.split()[-1:] == [b'61']
+    assert b'c3' not in recorder.output.split()
+
+
+@pytest.fixture
+def ignored_signals():
+    """Ignore signals as an application does that was started in the background."""
+    signals = [signal.SIGINT, signal.SIGQUIT, signal.SIGHUP]
+    handlers = [signal.signal(number, signal.SIG_IGN) for number in signals]
+    yield
+    for number, handler in zip(signals, handlers):
+        signal.signal(number, handler)
+
+
+@pytest.mark.parametrize('key', [b'\x03', b'\x1c'])
+def test_interrupt_works_if_the_application_ignores_it(start, ignored_signals, key):
+    recorder = start(['sleep', '60'])
+    recorder.session.write(key)
+    wait_until(lambda: recorder.closed, timeout=1.5)
+
+
+def test_hangup_works_if_the_application_ignores_it(start, ignored_signals):
+    recorder = start(['sleep', '60'])
+    recorder.session.close()
+    wait_until(lambda: recorder.closed, timeout=1.5)
+
+
+@pytest.fixture(params=['notified', 'polled'])
+def exit_check(request, monkeypatch):
+    """Notice the exit with and without a notification from the system."""
+    if request.param == 'polled':
+        def pidfd_open(pid):
+            raise PermissionError('not allowed in this sandbox')
+        monkeypatch.setattr(os, 'pidfd_open', pidfd_open, raising=False)
+    elif not hasattr(os, 'pidfd_open'):
+        pytest.skip('needs os.pidfd_open')
+
+
+@pytest.mark.usefixtures('exit_check')
+@pytest.mark.parametrize('program', ['sleep 60', 'yes'])
+def test_background_program_does_not_delay_the_end(start, program):
+    recorder = start(BASH + ['-c', BACKGROUND % program])
+    wait_until(lambda: b'pid ' in recorder.output and b'\n' in recorder.output)
+    pid = int(recorder.output.split()[1])
+    try:
+        wait_until(lambda: recorder.closed, timeout=3)
+        assert b'done' in recorder.output
+        if program != 'yes':
+            # It is still running. "yes" fails and ends when the terminal is closed.
+            os.kill(pid, 0)
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGKILL)
+
+
+@pytest.mark.usefixtures('exit_check')
+@pytest.mark.parametrize('pausing', [False, True])
+def test_slow_receiver_does_not_delay_the_end(start, pausing):
+    # "yes" prints faster than this receiver reads, so the output never runs out
+    recorder = start(BASH + ['-c', '(trap "" HUP; exec yes) & sleep 0.1'])
+    session = recorder.session
+    after_exit = []
+
+    def receive(data):
+        time.sleep(0.002)
+        if session._process.returncode is not None:
+            after_exit.append(len(data))
+            if sum(after_exit) > 2 * session.REST_SIZE:
+                session.close()   # stop an endless loop, so that the test can fail
+                return
+        if pausing:
+            # The widget does the same while it processes the output
+            session.pause_reading()
+            QtCore.QTimer.singleShot(10, session.resume_reading)
+
+    session.dataReceived.connect(receive)
+    wait_until(lambda: recorder.closed)
+    assert 0 < sum(after_exit) <= session.REST_SIZE
+
+
+@pytest.mark.skipif(not hasattr(os, 'pidfd_open'), reason='needs os.pidfd_open')
+def test_idle_shell_does_not_wake_the_application(start):
+    recorder = start('cat')
+    assert not any(timer.isActive() for timer in recorder.session.findChildren(QtCore.QTimer))
+
+
+@pytest.mark.parametrize('options', [
+    {'program': '/no/such/shell'},
+    {'program': 'sh', 'cwd': '/no/such/folder'},
+])
+def test_failed_start(options, caplog):
+    before = open_files()
+    with pytest.raises(FileNotFoundError):
+        asyncio.run(ShellClientSession.create_session(**options))
+    assert open_files() == before
+    assert 'failed to start' in caplog.text
+
+
+# Starts reading late, and then reports what it got
+READ_LATE = '''
+import hashlib, os, sys, time, tty
+tty.setraw(0)
+print('ready', flush=True)
+time.sleep(0.3)
+data = b''
+while len(data) < 300000:
+    data += os.read(0, 65536)
+print(hashlib.md5(data).hexdigest())
+'''
+
+
+def test_large_input_arrives_complete(start):
+    data = bytes(i * 7 % 251 for i in range(300000))
+    recorder = start([sys.executable, '-c', READ_LATE])
+    wait_until(lambda: b'ready' in recorder.output)
+    begin = time.monotonic()
+    # Later data must not overtake data that is still waiting
+    for i in range(0, len(data), 50000):
+        recorder.session.write(data[i:i + 50000])
+    assert time.monotonic() - begin < 0.2
+    assert recorder.session._write_notifier.isEnabled()
+    wait_until(lambda: recorder.closed)
+    assert hashlib.md5(data).hexdigest().encode() in recorder.output
+
+
+def test_write_notifier_is_only_active_while_input_is_waiting(start):
+    recorder = start('cat')
+    assert not recorder.session._write_notifier.isEnabled()
+    recorder.session.write(b'a\n')
+    assert not recorder.session._write_notifier.isEnabled()
+    wait_until(lambda: recorder.output == b'a\r\na\r\n')
+
+
+def test_pause_stops_the_output(start):
+    recorder = start('cat')
+    recorder.session.pause_reading()
+    recorder.session.write(b'a\n')
+    process_events(0.4)
+    assert recorder.output == b''
+    recorder.session.resume_reading()
+    wait_until(lambda: recorder.output == b'a\r\na\r\n')
+
+
+@pytest.mark.usefixtures('exit_check')
+@pytest.mark.parametrize('background', [False, True])
+def test_exit_while_paused(start, background):
+    script = 'seq 1 500'
+    if background:
+        script = '(trap "" HUP; exec sleep 5) & ' + script
+    recorder = start(BASH + ['-c', script])
+    recorder.session.pause_reading()
+    wait_until(lambda: recorder.session._process.poll() is not None)
+    process_events(0.4)
+    assert (recorder.output, recorder.closed) == (b'', [])
+    recorder.session.resume_reading()
+    wait_until(lambda: recorder.closed, timeout=2)
+    assert recorder.output == b''.join(b'%d\r\n' % i for i in range(1, 501))
+
+
+def test_pause_while_reading_the_rest(start):
+    recorder = start(BASH + ['-c', 'seq 1 500'])
+    session = recorder.session
+    session.pause_reading()
+    wait_until(lambda: session._process.poll() is not None)
+    session.READ_SIZE = 100
+    session.dataReceived.connect(lambda data: session.pause_reading())
+    session.resume_reading()
+    process_events(0.4)
+    assert (len(recorder.chunks), recorder.closed) == (1, [])
+    while not recorder.closed:
+        session.resume_reading()
+        process_events(0.01)
+    assert recorder.output == b''.join(b'%d\r\n' % i for i in range(1, 501))
+
+
+@pytest.mark.parametrize('paused', [False, True])
+def test_close_drops_unread_output(start, paused):
+    recorder = start(BASH + ['-c', 'yes'])
+    wait_until(lambda: recorder.output)
+    if paused:
+        recorder.session.pause_reading()
+    size = len(recorder.output)
+    recorder.session.close()
+    # The signal can remove the caller of close(), so it is sent later
+    assert recorder.closed == []
+    wait_until(lambda: recorder.closed, timeout=1.5)
+    assert len(recorder.output) == size
+
+
+def test_close_inside_a_slot(start):
+    recorder = start(BASH + ['-c', 'yes'])
+    recorder.session.dataReceived.connect(lambda data: recorder.session.close())
+    wait_until(lambda: recorder.closed, timeout=1.5)
+    assert len(recorder.chunks) == 1
+
+
+def test_shell_that_ignores_the_hangup_is_killed(start, monkeypatch):
+    monkeypatch.setattr(ShellClientSession, 'KILL_SECONDS', 0.5)
+    recorder = start(BASH + ['-c', 'trap "" HUP; echo ready; sleep 5; :'])
+    wait_until(lambda: b'ready' in recorder.output)
+    recorder.session.close()
+    process_events(0.3)
+    assert recorder.closed == []
+    wait_until(lambda: recorder.closed, timeout=1.5)
+    assert recorder.session._process.returncode == -signal.SIGKILL
+
+
+def test_shell_that_closes_its_terminal(start):
+    recorder = start(BASH + ['-c', 'echo text; exec 0<&- 1>&- 2>&-; exec sleep 60'])
+    wait_until(lambda: recorder.closed, timeout=4)
+    assert recorder.output == b'text\r\n'
+    assert recorder.session._process.returncode is not None
+
+
+def test_calls_after_the_end(start, caplog):
+    caplog.set_level('DEBUG', logger='aqterm')
+    recorder = start('true')
+    wait_until(lambda: recorder.closed)
+    recorder.session.write(b'secret')
+    recorder.session.resize(100, 30)
+    recorder.session.pause_reading()
+    recorder.session.resume_reading()
+    recorder.session.close()
+    process_events(0.4)
+    assert recorder.closed == [None]
+    assert '6 bytes' in caplog.text
+    assert 'secret' not in caplog.text
+
+
+def test_sessions_are_independent(start):
+    before = open_files()
+    first = start('cat')
+    second = start('cat')
+    first.session.close()
+    wait_until(lambda: first.closed)
+    # The new session can get the file number of the closed one
+    third = start('cat')
+    first.session.write(b'wrong')
+    first.session.close()
+    for recorder in [second, third]:
+        recorder.session.write(b'a\n')
+    wait_until(lambda: second.output == third.output == b'a\r\na\r\n')
+    assert (second.closed, third.closed) == ([], [])
+    second.session.close()
+    third.session.close()
+    wait_until(lambda: second.closed and third.closed)
+    assert open_files() == before
+    assert None not in [r.session._process.returncode for r in [first, second, third]]
+
+
+def test_closing_session_is_kept_until_the_shell_has_ended(start, monkeypatch):
+    monkeypatch.setattr(ShellClientSession, 'KILL_SECONDS', 0.2)
+    session = asyncio.run(ShellClientSession.create_session(
+        BASH + ['-c', 'trap "" HUP; echo ready; sleep 5; :']))
+    recorder = Recorder(session)
+    wait_until(lambda: b'ready' in recorder.output)
+    process = session._process
+    session.close()
+    del session, recorder
+    gc.collect()
+    # Do not call poll() here, because it would hide a session that no longer does
+    wait_until(lambda: process.returncode is not None, timeout=2)
+    assert not ShellClientSession._closing
+
+
+class WidgetWindow:
+    """A real terminal widget that is connected to a real shell."""
+
+    def __init__(self, session):
+        self.session = session
+        self.window = QtWidgets.QWidget()
+        self.window.resize(800, 600)
+        self.widget = TerminalWidget(session, parent=self.window)
+        self.widget.resize(800, 600)
+        self.window.show()
+        self.text_at_end = []
+        self.widget.sessionClosed.connect(lambda: self.text_at_end.append(self.text()))
+
+    def text(self):
+        return '\n'.join(''.join(part for part in line if isinstance(part, str)).rstrip()
+                         for line in self.widget._screen)
+
+    def type(self, text):
+        for char in text:
+            self.press(QtCore.Qt.Key.Key_unknown, char)
+        self.press(QtCore.Qt.Key.Key_Return, '\r')
+
+    def press(self, key, text='', modifiers=QtCore.Qt.KeyboardModifier.NoModifier):
+        event = QtGui.QKeyEvent(QtCore.QEvent.Type.KeyPress, key, modifiers, text)
+        QtWidgets.QApplication.sendEvent(self.widget, event)
+
+
+@pytest.fixture
+def widget_window(start, monkeypatch):
+    monkeypatch.setenv('PS1', 'ready> ')
+    window = WidgetWindow(start(BASH + ['-i']).session)
+    wait_until(lambda: 'ready>' in window.text())
+    yield window
+    window.window.close()
+    window.window.deleteLater()
+
+
+def test_widget_runs_typed_commands(widget_window):
+    widget_window.type('echo $((6 * 7))')
+    wait_until(lambda: '\n42\n' in widget_window.text())
+
+
+def test_shell_sees_the_size_of_the_widget(widget_window):
+    widget = widget_window.widget
+    size = f'{widget.row_count()} {widget.column_count()}'
+    assert size != '24 80'
+    widget_window.type('stty size')
+    wait_until(lambda: f'\n{size}\n' in widget_window.text())
+
+
+def test_widget_shows_the_last_output_before_it_reports_the_end(widget_window):
+    widget_window.type('seq 1 20000; echo last $((6 * 7)); exit')
+    wait_until(lambda: widget_window.text_at_end)
+    assert 'last 42' in widget_window.text_at_end[0]
+
+
+def test_ctrl_c_stops_a_program_that_prints_constantly(widget_window):
+    widget_window.type('yes')
+    wait_until(lambda: widget_window.text().count('\ny') > 10)
+    widget_window.press(QtCore.Qt.Key.Key_C, '\x03',
+                        QtCore.Qt.KeyboardModifier.ControlModifier)
+    wait_until(lambda: widget_window.text().rstrip().endswith('ready>'))
+    widget_window.type('echo $((6 * 7))')
+    wait_until(lambda: '\n42\n' in widget_window.text())
+
+
+def test_closing_the_widget_ends_the_shell(widget_window):
+    process = widget_window.session._process
+    widget_window.widget.close()
+    wait_until(lambda: process.returncode is not None, timeout=1.5)
+
+
+def test_deleting_the_window_ends_the_shell(start):
+    window = WidgetWindow(start(BASH + ['-i']).session)
+    process = window.session._process
+    # Qt sends no close event to the widgets inside a window
+    window.window.close()
+    process_events(0.3)
+    assert process.poll() is None
+    window.window.deleteLater()
+    # Outside of app.exec(), Qt handles this event only on request
+    QtWidgets.QApplication.sendPostedEvents(window.window,
+                                            QtCore.QEvent.Type.DeferredDelete.value)
+    wait_until(lambda: process.returncode is not None, timeout=1.5)

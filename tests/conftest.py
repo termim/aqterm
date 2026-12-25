@@ -79,3 +79,12 @@ def session(qapp):
 @pytest.fixture
 def pausable_session(qapp):
     return PausableSession()
+
+
+@pytest.fixture
+def shell_home(monkeypatch, tmp_path):
+    """Keep test shells away from the developer's startup files and history."""
+    monkeypatch.setenv('HOME', str(tmp_path))
+    for name in ['HISTFILE', 'ENV', 'BASH_ENV']:
+        monkeypatch.delenv(name, raising=False)
+    return tmp_path
