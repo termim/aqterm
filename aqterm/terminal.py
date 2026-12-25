@@ -137,7 +137,7 @@ class TerminalWidget(QtWidgets.QWidget):
             logger.debug("Session closed, %d bytes are waiting", self._waiting_size)
             self._close_pending = True
         else:
-            self.sessionClosed.emit()
+            self._report_closed()
 
 
     def _create_timer(self, slot):
@@ -185,6 +185,7 @@ class TerminalWidget(QtWidgets.QWidget):
     def _report_closed(self):
         self._close_pending = False
         if self._refresh_timer.isActive():
+            logger.debug("[FIX] Showing the last output before reporting the closed session")
             self._refresh_screen()
         self.sessionClosed.emit()
 

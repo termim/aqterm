@@ -774,6 +774,17 @@ def test_closed_session_is_reported_at_once_without_waiting_output(widget, sessi
     assert closed == ['text']
 
 
+def test_last_output_is_shown_when_the_closed_session_is_reported(widget, session, closed):
+    show(widget, b'$ exit')
+    # The second chunk arrives before the next refresh, and nothing is waiting afterwards
+    for data in [b'\r\n', b'logout']:
+        session.dataReceived.emit(data)
+        QtWidgets.QApplication.processEvents()
+    assert not widget._waiting
+    session.sessionClosed.emit(None)
+    assert closed == ['$ exit\nlogout']
+
+
 def test_closed_session_is_reported_after_the_last_output(widget, session, closed):
     session.dataReceived.emit(LARGE_OUTPUT[:100000] + b'\x1b[2J\x1b[Hend')
     session.sessionClosed.emit(None)
