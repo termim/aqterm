@@ -31,6 +31,10 @@ class ColorScheme(object):
 
 
     def mapIndex(self, index, intense):
+        # Slots 0, 1, 10, and 11 hold the default foreground and background. Colors 8-15
+        # are the intense versions of 0-7, so both use the slots 12-19.
+        if index >= 8:
+            return index + 4
         return index + 12 if intense else index + 2
 
 
