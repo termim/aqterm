@@ -155,21 +155,26 @@ class TerminalWidget(QtWidgets.QWidget):
         self._waiting.append(data)
         self._waiting_size += len(data)
         self._pause_reading()
-        # Otherwise, this data is processed after the data that is already waiting
+        # The timer is also active after a slice without a rest. A session can send many
+        # small chunks in one call, and Qt must be able to handle events between them.
         if not self._processing and not self._process_timer.isActive():
             self._process_output()
+        elif len(self._waiting) == 1:
+            logger.debug("[FIX] %d bytes wait until Qt has handled other events", len(data))
 
 
     def _process_output(self):
         """Process waiting output for a short time, and schedule the rest."""
+        if not self._waiting and not self._close_pending:
+            return
         self._processing = True
         try:
             self._parse_slice()
         finally:
             # After an exception, later output must still be processed
             self._processing = False
-            if self._waiting:
-                self._process_timer.start(0)
+            # Even if nothing is waiting, output that arrives before the timer must wait
+            self._process_timer.start(0)
             self._request_refresh()
             # This can send more data at once
             self._resume_reading()

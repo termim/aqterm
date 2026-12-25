@@ -3,8 +3,10 @@ import contextlib
 
 import asyncssh
 import pytest
+from qtpy import QtCore, QtGui, QtWidgets
 
 from aqterm.asyncsshsession import SSHClientSession
+from aqterm.terminal import TerminalWidget
 
 TIMEOUT = 10
 
@@ -172,6 +174,65 @@ def test_paused_session_can_be_closed(qapp, monkeypatch):
             await connection_closed.wait()
 
     run(scenario())
+
+
+async def write_small_chunks(process):
+    """Print many short lines, then report the next key and exit."""
+    while True:
+        try:
+            await process.stdin.readline()
+            break
+        except asyncssh.TerminalSizeChanged:
+            pass
+    for i in range(3000):
+        process.stdout.write('line %d\r\n' % i)
+    key = await process.stdin.read(1)
+    process.stdout.write('key %r' % key)
+    process.exit(0)
+
+
+def test_widget_handles_keys_during_many_small_writes(qapp, monkeypatch):
+    received = []
+    closed = []
+
+    async def scenario(window):
+        async with ssh_server(monkeypatch, process_factory=write_small_chunks,
+                              line_editor=False):
+            session = await SSHClientSession.create_session(host='test')
+            widget = TerminalWidget(session, parent=window)
+            widget.resize(800, 600)
+            widget.show()
+            session.dataReceived.connect(received.append)
+            widget.sessionClosed.connect(lambda: closed.append(True))
+            session.write(b'\n')
+
+            waiting_after_key = None
+            while not closed:
+                # Run asyncio and Qt in turns, because the test has no combined event loop
+                await asyncio.sleep(0)
+                if widget._waiting and waiting_after_key is None:
+                    event = QtGui.QKeyEvent(
+                        QtCore.QEvent.Type.KeyPress, QtCore.Qt.Key.Key_C,
+                        QtCore.Qt.KeyboardModifier.ControlModifier, '\x03')
+                    QtWidgets.QApplication.postEvent(widget, event)
+                    QtWidgets.QApplication.processEvents()
+                    waiting_after_key = widget._waiting_size
+                assert waiting_after_key is not None or len(received) < 3000
+                QtWidgets.QApplication.processEvents()
+            assert waiting_after_key
+            return ''.join(item for line in widget._screen for item in line
+                           if isinstance(item, str))
+
+    window = QtWidgets.QWidget()
+    window.resize(1000, 800)
+    window.show()
+    try:
+        text = asyncio.run(asyncio.wait_for(scenario(window), TIMEOUT))
+    finally:
+        window.close()
+        window.deleteLater()
+    assert 'line 2999' in text
+    assert "key '\\x03'" in text
 
 
 class SessionRefusingServer(Server):

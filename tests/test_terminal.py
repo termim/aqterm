@@ -41,7 +41,8 @@ def wait_until_shown(widget):
     test that expects no change could pass before the refresh.
     """
     deadline = time.monotonic() + 10
-    while widget._waiting or widget._refresh_timer.isActive():
+    while (widget._waiting or widget._process_timer.isActive()
+           or widget._refresh_timer.isActive()):
         assert time.monotonic() < deadline, 'The widget did not process its output'
         QtWidgets.QApplication.processEvents()
         time.sleep(0.001)
@@ -643,6 +644,23 @@ def test_refreshes_at_most_once_per_frame(widget, session, refreshes):
     assert screen_text(widget) == str(count - 1)
 
 
+def test_many_small_chunks_do_not_block_the_keyboard(widget, session):
+    # A session can send many chunks without returning to the event loop
+    chunks = LARGE_OUTPUT.splitlines(keepends=True)[:3000]
+    for chunk in chunks:
+        session.dataReceived.emit(chunk)
+    # Processing all of them now would take much longer than one slice
+    assert widget._waiting_size > sum(map(len, chunks)) / 2
+    event = QtGui.QKeyEvent(QtCore.QEvent.Type.KeyPress, Key.Key_C,
+                            QtCore.Qt.KeyboardModifier.ControlModifier, '\x03')
+    QtWidgets.QApplication.postEvent(widget, event)
+    QtWidgets.QApplication.processEvents()
+    assert session.written == [b'\x03']
+    assert widget._waiting
+    wait_until_shown(widget)
+    assert line_numbers(widget._screen)[-1] == 2999
+
+
 def test_large_output_does_not_block_the_keyboard(widget, session):
     session.dataReceived.emit(LARGE_OUTPUT)
     assert widget._waiting
@@ -725,6 +743,8 @@ def test_output_continues_after_an_exception(window, pausable_session, monkeypat
 def test_resize_keeps_output_that_is_not_shown_yet(widget, session):
     show(widget, b'a')
     session.dataReceived.emit(b'b')
+    # Let the widget process the next chunk at once
+    QtWidgets.QApplication.processEvents()
     session.dataReceived.emit(b'c')
     resize(widget, 500, 400)
     wait_until_shown(widget)
