@@ -547,6 +547,17 @@ def test_wide_characters_at_the_right_edge(feed, data, rows):
     assert [row_text(term, y) for y in range(2)] == rows
 
 
+@pytest.mark.parametrize('clear', [lambda term: term.write(b'\x1bc'),
+                                   lambda term: term.set_size(5, 3)], ids=['RIS', 'set_size'])
+def test_line_width_is_forgotten_when_the_screen_is_cleared(clear):
+    term = Terminal(5, 3)
+    term.write('\u4e2d\u4e2d'.encode())
+    clear(term)
+    # Return to the same position, which now has narrow cells to its left
+    term.write(b'\x1b[1;3Habcd')
+    assert [row_text(term, y) for y in range(2)] == ['  abc', 'd']
+
+
 # History
 
 def line_text(line):
