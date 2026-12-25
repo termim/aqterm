@@ -198,6 +198,32 @@ def test_dropped_input_is_not_logged(widget, session, caplog):
     assert 'secret' not in caplog.text
 
 
+def delete(widget):
+    widget.deleteLater()
+    QtWidgets.QApplication.sendPostedEvents(widget, QtCore.QEvent.Type.DeferredDelete.value)
+    process_events()
+
+
+def test_deleting_the_widget_closes_the_session(widget, session):
+    delete(widget)
+    assert session.close_count == 1
+    # The deleted widget must not receive these
+    session.dataReceived.emit(b'text')
+    session.sessionClosed.emit(None)
+
+
+def test_deleting_a_stopped_widget_does_not_close_the_session_again(widget, session):
+    widget.stop()
+    delete(widget)
+    assert session.close_count == 1
+
+
+def test_deleting_the_widget_after_the_session_closed(widget, session):
+    session.sessionClosed.emit(None)
+    delete(widget)
+    assert session.close_count == 0
+
+
 def test_close_closes_open_session_once(widget, session):
     widget.close()
     assert session.close_count == 1

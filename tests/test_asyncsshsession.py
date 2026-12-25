@@ -176,6 +176,25 @@ def test_paused_session_can_be_closed(qapp, monkeypatch):
     run(scenario())
 
 
+def test_deleting_the_widget_ends_connection(qapp, monkeypatch):
+    async def scenario():
+        async with ssh_server(monkeypatch) as connection_closed:
+            session = await SSHClientSession.create_session(host='test')
+            session_closed = closed_event(session)
+            window = QtWidgets.QWidget()
+            TerminalWidget(session, parent=window)
+            window.deleteLater()
+            QtWidgets.QApplication.sendPostedEvents(
+                window, QtCore.QEvent.Type.DeferredDelete.value)
+            # Let the widget's timer run, because asyncio does not process Qt events here
+            while not session_closed.is_set():
+                qapp.processEvents()
+                await asyncio.sleep(0.001)
+            await connection_closed.wait()
+
+    run(scenario())
+
+
 async def write_small_chunks(process):
     """Print many short lines, then report the next key and exit."""
     while True:

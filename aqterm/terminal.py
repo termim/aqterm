@@ -8,6 +8,7 @@
 # License: GPL2
 
 import collections
+import functools
 import logging
 import math
 import time
@@ -21,6 +22,12 @@ from aqterm.schemes import ColorScheme
 from aqterm.vt100 import Terminal
 
 DEBUG = False
+
+
+def _close_deleted_session(session, timer):
+    logger.debug("[FIX] Widget was deleted, closing its session")
+    timer.deleteLater()
+    session.close()
 
 
 class TerminalWidget(QtWidgets.QWidget):
@@ -104,6 +111,7 @@ class TerminalWidget(QtWidgets.QWidget):
         self.session = session
         self.session.dataReceived.connect(self.on_dataReceived)
         self.session.sessionClosed.connect(self.on_sessionClosed)
+        self._deletion_timer = self._create_deletion_timer()
 
         # Scroll
         self.scrollBar = QtWidgets.QScrollBar(self)
@@ -133,12 +141,27 @@ class TerminalWidget(QtWidgets.QWidget):
 
     def on_sessionClosed(self, status):
         self.session = None
+        self._forget_deletion()
         # A session can close while a reply is sent to it, before the output is shown
         if self._waiting or self._processing:
             logger.debug("[FIX] Session closed, %d bytes are waiting", self._waiting_size)
             self._close_pending = True
         else:
             self._report_closed()
+
+
+    def _create_deletion_timer(self):
+        """Return a timer that closes the session after the widget was deleted.
+
+        Qt sends no close event to a widget that is deleted with its window. Do not connect
+        Python code to the destroyed signal: PyQt6 can crash then. This timer belongs to the
+        application, and only starts when the widget is destroyed.
+        """
+        timer = QtCore.QTimer(QtWidgets.QApplication.instance())
+        timer.setSingleShot(True)
+        timer.timeout.connect(functools.partial(_close_deleted_session, self.session, timer))
+        self.destroyed.connect(timer.start)
+        return timer
 
 
     def _create_timer(self, slot):
@@ -319,8 +342,16 @@ class TerminalWidget(QtWidgets.QWidget):
 
     def stop(self):
         self._discard_waiting()
+        self._forget_deletion()
         if self.session is not None:
             self.session.close()
+
+    def _forget_deletion(self):
+        """Do not close the session again when the widget is deleted."""
+        if self._deletion_timer is not None:
+            self._deletion_timer.timeout.disconnect()
+            self._deletion_timer.deleteLater()
+            self._deletion_timer = None
 
     def _discard_waiting(self):
         if not self._waiting:
