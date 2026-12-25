@@ -764,3 +764,22 @@ def test_history_keeps_its_width_after_resizing(rows_term, columns):
     rows_term.set_size(columns, 5)
     history = rows_term.take_history()
     assert [''.join(i for i in line if isinstance(i, str)) for line in history] == ['r0'.ljust(10)]
+
+
+@pytest.mark.parametrize('clear', [lambda term: term.set_size(100, 30),
+                                   lambda term: term.write(b'\x1b[?40h\x1b[?3h')],
+                         ids=['set_size', 'DECCOLM'])
+def test_clearing_the_screens_ignores_the_current_color(term, clear):
+    # A full-screen program such as mc is drawing in color when the size changes
+    term.write(b'\x1b[?47h\x1b[30;46m')
+    clear(term)
+    assert set(term.screen[term.ATTRIBUTES]) == {constants.DEFAULTSGR}
+    term.write(b'\x1b[?47l')
+    assert set(term.screen[term.ATTRIBUTES]) == {constants.DEFAULTSGR}
+
+
+def test_resizing_keeps_the_current_color(term):
+    term.write(b'\x1b[30;46m')
+    term.set_size(100, 30)
+    term.write(b'x')
+    assert cell_attr(term, 0, 0) == 6

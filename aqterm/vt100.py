@@ -246,11 +246,12 @@ class Terminal(object):
         self.esc_DECSC()
 
     def reset_screen(self):
-        # Screen
+        # Screens. Like clear(), do not use the current color: it may belong to a program
+        # on the alternate screen, and would stay on the main screen after its end.
         self.screen = (array.array('i', [ 0x20 ] * self.w * self.h),
-                    array.array('i', [ self.attr ] * self.w * self.h))
+                    array.array('i', [ constants.DEFAULTSGR ] * self.w * self.h))
         self.screen2 = (array.array('i', [ 0x20 ] * self.w * self.h),
-                    array.array('i', [ self.attr ] * self.w * self.h))
+                    array.array('i', [ constants.DEFAULTSGR ] * self.w * self.h))
         self._line_width = None
         # Scroll parameters
         self.scroll_area_y0 = 0
