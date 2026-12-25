@@ -1,6 +1,8 @@
 
 import asyncio
 import functools
+import logging
+import signal
 import sys
 from typing import Optional
 
@@ -12,6 +14,8 @@ from qtpy import API_NAME, QtGui, QtCore, QtWidgets
 from aqterm.asyncsshsession import SSHClientSession
 from aqterm.terminal import TerminalWidget
 from aqterm.schemes import ColorScheme
+
+logger = logging.getLogger(__name__)
 
 
 class MainWindow(QtWidgets.QMainWindow):
@@ -142,9 +146,29 @@ def main():
     win.resize(800, 600)
     win.show()
 
+    def on_interrupt():
+        logger.debug("[FIX] Received SIGINT, closing the demo")
+        app.quit()
+
+    def on_connected(task):
+        if not task.cancelled() and task.exception() is not None:
+            app_close_event.set()
+
     async def async_main():
-        await win.terminals.createNewTerminal()
+        # Python handles signals only while it runs Python code, and an idle Qt event loop
+        # runs none. This handler wakes the loop, so Ctrl+C in the console works at once.
+        try:
+            asyncio.get_running_loop().add_signal_handler(signal.SIGINT, on_interrupt)
+        except NotImplementedError:
+            logger.debug("[FIX] This platform does not support signal handlers")
+        # The user may close the demo before the connection is ready, so do not wait for it.
+        # Wait only for the event: after quit(), qasync processes Qt events just once more.
+        connecting = win.terminals.createNewTerminal()
+        connecting.add_done_callback(on_connected)
         await app_close_event.wait()
+        if connecting.done():
+            # Report a failed connection
+            connecting.result()
 
     # for 3.11 or older use qasync.run instead of asyncio.run
     qasync.run(async_main())
