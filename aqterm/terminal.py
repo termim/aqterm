@@ -397,26 +397,32 @@ class TerminalWidget(QtWidgets.QWidget):
 
     def _update_size(self):
         self.updateGeometry()
-        # set_size() clears the screen, so only call it when the size changes
-        if (self._columns, self._rows) != (self.terminal.w, self.terminal.h):
-            if self._refresh_timer.isActive():
-                self._refresh_screen()
-            self.terminal.set_size(self._columns, self._rows)
+        if (self._columns, self._rows) == (self.terminal.w, self.terminal.h):
+            return
+        self.terminal.set_size(self._columns, self._rows)
+        # The engine has wrapped all lines again, so their number can be different
+        self._screen_history = self.terminal.history()
+        self._show_newest_line()
+        # The selected text has moved
+        self._selection = None
+        self._refresh_screen()
 
     def closeEvent(self, event):
         self.stop()
 
     def store_history(self, lines):
         self._screen_history.extend(lines)
-        self._history_index = len(self._screen_history)
 
-        if self._history_index > self._history_lines:
-            index = self._history_index - self._history_lines
+        if len(self._screen_history) > self._history_lines:
+            index = len(self._screen_history) - self._history_lines
             logger.debug("Added %d lines to the history, dropped %d old lines",
                          len(lines), index)
             self._screen_history = self._screen_history[index:]
-            self._history_index = len(self._screen_history)
 
+        self._show_newest_line()
+
+    def _show_newest_line(self):
+        self._history_index = len(self._screen_history)
         self.scrollBar.setMaximum(self._history_index)
         self.scrollBar.setValue(self._history_index)
 

@@ -777,6 +777,102 @@ def test_resize_keeps_output_that_is_not_shown_yet(widget, session):
     assert screen_text(widget) == 'abc'
 
 
+# Text after resizing
+
+def all_text(widget):
+    """Return the rows of the scrollback and of the screen, without blank rows at the end."""
+    rows = [''.join(item for item in line if isinstance(item, str)).rstrip()
+            for line in widget._screen_history + widget._screen]
+    return '\n'.join(rows).rstrip('\n').split('\n')
+
+
+def assert_view_at_the_end(widget):
+    assert len(widget._screen) == widget.row_count()
+    assert widget.scrollBar.maximum() == len(widget._screen_history)
+    assert widget.scrollBar.value() == widget._history_index == widget.scrollBar.maximum()
+
+
+@pytest.mark.parametrize('height', [150, 300, 900])
+def test_text_is_kept_when_the_height_changes(widget, height):
+    show(widget, numbered_lines(0, 100) + b'>')
+    text = all_text(widget)
+    resize(widget, 800, height)
+    # The screen is refreshed at once, and no line appears twice
+    assert all_text(widget) == text
+    assert_view_at_the_end(widget)
+    show(widget, b'x\r\nend')
+    assert all_text(widget) == text[:-1] + ['>x', 'end']
+    assert_view_at_the_end(widget)
+
+
+def test_text_is_wrapped_when_the_width_changes(widget):
+    columns = widget.column_count()
+    long_line = ('0123456789' * 100)[:columns * 2 - 5]
+    show(widget, numbered_lines(0, 100) + long_line.encode() + b'\r\n>')
+    text = all_text(widget)
+    resize(widget, 400, 600)
+    narrow = widget.column_count()
+    wrapped = [long_line[i:i + narrow] for i in range(0, len(long_line), narrow)]
+    assert all_text(widget) == [f'line {i}' for i in range(100)] + wrapped + ['>']
+    assert_view_at_the_end(widget)
+    resize(widget, 800, 600)
+    assert all_text(widget) == text
+
+
+@pytest.mark.parametrize('zoom', ['zoom_in', 'zoom_out'])
+def test_text_is_kept_when_zooming(widget, zoom):
+    show(widget, numbered_lines(0, 100) + b'>')
+    text = all_text(widget)
+    size = engine_size(widget)
+    for _ in range(3):
+        getattr(widget, zoom)()
+    assert engine_size(widget) != size
+    assert all_text(widget) == text
+    assert_view_at_the_end(widget)
+    # The cursor is still behind the last character
+    assert widget._cursor_rect.topLeft() == QtCore.QPoint(
+        widget._char_width, widget._cursor_row * widget._char_height)
+    widget.repaint()
+    assert widget.text().rstrip().endswith('\n>')
+
+
+def test_resizing_moves_the_view_to_the_newest_line(widget):
+    show(widget, numbered_lines(0, 200))
+    widget.scrollBar.setValue(5)
+    resize(widget, 800, 400)
+    assert_view_at_the_end(widget)
+
+
+def test_resizing_removes_the_selection(widget, clipboard):
+    show(widget, b'hello world')
+    double_click(widget, *cell_center(widget, 1, 0))
+    assert widget._selection
+    # The grid does not change
+    resize(widget, 800, widget.row_count() * widget._char_height)
+    assert widget._selection
+    resize(widget, 500, 600)
+    assert not widget._selection
+
+
+def test_resize_with_much_waiting_output(window, pausable_session):
+    widget = create_widget(window, pausable_session)
+    pausable_session.output(numbered_lines(0, 900))
+    assert widget._waiting
+    for width in [500, 300, 700]:
+        resize(widget, width, 400)
+    wait_until_shown(widget)
+    assert line_numbers(widget._screen_history + widget._screen) == list(range(900))
+    assert_view_at_the_end(widget)
+
+
+def test_text_is_kept_after_the_session_closed(widget, session):
+    show(widget, b'last output')
+    session.sessionClosed.emit(None)
+    resize(widget, 500, 400)
+    assert all_text(widget) == ['last output']
+    assert_view_at_the_end(widget)
+
+
 # Closing with waiting output
 
 @pytest.fixture

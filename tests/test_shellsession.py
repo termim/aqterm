@@ -507,3 +507,30 @@ def test_deleting_the_window_ends_the_shell(start):
     QtWidgets.QApplication.sendPostedEvents(window.window,
                                             QtCore.QEvent.Type.DeferredDelete.value)
     wait_until(lambda: process.returncode is not None, timeout=1.5)
+
+
+@pytest.mark.parametrize('repeat', [12, 25])
+def test_resizing_during_a_long_command_keeps_the_output_above(widget_window, repeat):
+    widget = widget_window.widget
+    command = 'echo ' + 'abcdefghij' * repeat
+
+    def text():
+        lines = widget._screen_history + widget._screen
+        return [''.join(part for part in line if isinstance(part, str)).rstrip()
+                for line in lines]
+
+    def text_after_output():
+        rows = text()
+        return ''.join(rows[rows.index('130') + 1:]) if '130' in rows else ''
+
+    widget_window.type('seq 101 130')
+    wait_until(lambda: text_after_output() == 'ready>')
+    for char in command:
+        widget_window.press(QtCore.Qt.Key.Key_unknown, char)
+    wait_until(lambda: text_after_output() == 'ready> ' + command)
+    for width in [300, 800]:
+        widget.resize(width, 600)
+        # The shell must redraw the command before the next step
+        process_events(0.3)
+    wait_until(lambda: text_after_output() == 'ready> ' + command)
+    assert [line for line in text() if line.isdigit()] == [str(n) for n in range(101, 131)]

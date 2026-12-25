@@ -9,6 +9,7 @@
 # http://shallowsky.com/blog/2011/Jan/18/
 
 import array
+import bisect
 import collections
 import itertools
 import logging
@@ -20,6 +21,10 @@ logger = logging.getLogger(__name__)
 
 # A screen line: text alternates with (foreground, background, flags) tuples
 Line = list[str | tuple[int, int, int]]
+# The characters and the attributes of the cells in a row
+Row = tuple[array.array, array.array]
+# The row and the column of a cell
+Position = tuple[int, int]
 
 class Terminal(object):
     CHARACTERS = 0
@@ -246,6 +251,10 @@ class Terminal(object):
         self.esc_DECSC()
         self.vt100_saved2 = self.vt100_saved
         self.esc_DECSC()
+        # A resize only moves positions that a program has saved
+        self.vt100_saved['by_program'] = self.vt100_saved2['by_program'] = False
+        # The screen on which SCP saved the position (True: alternate), or None
+        self._scp_alt_screen = None
 
     def reset_screen(self):
         # Screens. Like clear(), do not use the current color: it may belong to a program
@@ -254,14 +263,20 @@ class Terminal(object):
                     array.array('i', [ constants.DEFAULTSGR ] * self.w * self.h))
         self.screen2 = (array.array('i', [ 0x20 ] * self.w * self.h),
                     array.array('i', [ constants.DEFAULTSGR ] * self.w * self.h))
-        self._line_width = None
         self._unmark_history()
-        # Scroll parameters
-        self.scroll_area_y0 = 0
-        self.scroll_area_y1 = self.h
         # Cursor position
         self.cx = 0
         self.cy = 0
+        # The cursor position on the main screen when a program left it
+        self._main_cursor = (0, 0)
+        self._reset_layout()
+
+    def _reset_layout(self):
+        """Reset everything that depends on the size, except for the screens."""
+        self._line_width = None
+        # Scroll parameters
+        self.scroll_area_y0 = 0
+        self.scroll_area_y1 = self.h
         # Tab stops
         self.tab_stops = list(range(0, self.w, 8))
 
@@ -357,6 +372,180 @@ class Terminal(object):
             self.screen[self.ATTRIBUTES][start:start + self.w] = attrs
         elif not self.vt100_mode_alt_screen:
             self._unmark_history()
+
+    # Resizing functions
+    def _fitting_cells(self, chars: array.array, w: int) -> int:
+        """Return how many of the cells fit into w columns."""
+        if not chars or self.utf8_charwidth(max(chars)) == 1:
+            return min(len(chars), w)
+        widths = itertools.accumulate(map(self.utf8_charwidth, chars))
+        return sum(width <= w for width in widths)
+
+    def _text_length(self, row: Row) -> int:
+        """Return the number of cells without the blank cells at the end."""
+        chars, attrs = row
+        text = chars.tobytes().decode(self.CELL_ENCODING, 'surrogatepass')
+        n = len(text.rstrip(' '))
+        # Usually, all blank cells at the end have the default colors
+        blank = attrs[n:]
+        if blank.count(constants.DEFAULTSGR) == len(blank):
+            return n
+        return max(x for x, attr in enumerate(attrs) if attr != constants.DEFAULTSGR) + 1
+
+    def _is_marked(self, row: Row) -> bool:
+        return max(row[self.ATTRIBUTES]) >= constants.WRAPPED
+
+    def _fit_row(self, row: Row, w: int, continues: bool = False) -> Row:
+        """Return a copy with w cells, cut or filled up with blank cells."""
+        n = self._fitting_cells(row[self.CHARACTERS], w)
+        chars, attrs = (cells[:n] for cells in row)
+        if continues and not self._is_marked((chars, attrs)):
+            attrs[-1] |= constants.WRAPPED
+        chars.extend([0x20] * (w - n))
+        attrs.extend([constants.DEFAULTSGR] * (w - n))
+        return chars, attrs
+
+    def _rewrap_line(self, rows: list[Row], w: int) -> tuple[list[Row], list[int], list[int]]:
+        """Wrap the rows of one line at another width.
+
+        Also return where the text of each old and each new row starts in the line. The
+        first list has one more item, the length of the line.
+        """
+        chars, attrs = array.array('i'), array.array('i')
+        old_starts = [0]
+        for row in rows:
+            n = self._text_length(row)
+            chars += row[self.CHARACTERS][:n]
+            attrs += row[self.ATTRIBUTES][:n]
+            old_starts.append(len(chars))
+        self._remove_marks(attrs)
+        new_rows: list[Row] = []
+        new_starts: list[int] = []
+        start = 0
+        while start < len(chars) or not new_rows:
+            end = start + self._fitting_cells(chars[start:start + w], w)
+            new_rows.append(self._fit_row((chars[start:end], attrs[start:end]), w,
+                                          continues=end < len(chars)))
+            new_starts.append(start)
+            start = end
+        return new_rows, old_starts, new_starts
+
+    def _rewrap(self, rows: list[Row], w: int, cursor_row: int,
+                positions: list[Position]) -> tuple[list[Row], list[Position]]:
+        """Wrap all lines at another width, and move the positions with their text.
+
+        The shell redraws the line with the cursor itself and expects the same number of
+        rows, so these rows are only cut or filled up.
+        """
+        # Without the old text that is hidden by wide characters
+        rows = [self._cut_hidden_cells(row) for row in rows]
+        new_rows: list[Row] = []
+        moved = {}
+        first = 0
+        while first < len(rows):
+            last = first
+            while last < len(rows) - 1 and self._is_marked(rows[last]):
+                last += 1
+            line = rows[first:last + 1]
+            inside = [(y, x) for y, x in positions if first <= y <= last]
+            if first <= cursor_row <= last:
+                for y, x in inside:
+                    moved[y, x] = (len(new_rows) + y - first, x if x <= w else w - 1)
+                new_rows += [self._fit_row(row, w, self._is_marked(row)) for row in line]
+            else:
+                wrapped, old_starts, new_starts = self._rewrap_line(line, w)
+                for y, x in inside:
+                    # Do not go past the text of the row
+                    offset = min(old_starts[y - first] + x, old_starts[y - first + 1])
+                    row = bisect.bisect_right(new_starts, offset) - 1
+                    moved[y, x] = (len(new_rows) + row, offset - new_starts[row])
+                new_rows += wrapped
+            first = last + 1
+        # The other positions are in the blank rows below the text
+        below = len(new_rows) - len(rows)
+        return new_rows, [moved.get((y, x), (y + below, x)) for y, x in positions]
+
+    def _cut_hidden_cells(self, row: Row) -> Row:
+        n = self._fitting_cells(row[self.CHARACTERS], len(row[self.CHARACTERS]))
+        return row[self.CHARACTERS][:n], row[self.ATTRIBUTES][:n]
+
+    def _screen_rows(self, screen: Row) -> list[Row]:
+        return [(screen[self.CHARACTERS][start:start + self.w],
+                 screen[self.ATTRIBUTES][start:start + self.w])
+                for start in range(0, self.w * self.h, self.w)]
+
+    def _create_screen(self, rows: list[Row], w: int, h: int) -> Row:
+        """Return a screen with the first h rows, and blank rows below them."""
+        if len(rows) >= h:
+            # No row follows the last one
+            self._remove_marks(rows[h - 1][self.ATTRIBUTES])
+        chars, attrs = array.array('i'), array.array('i')
+        for row in rows[:h]:
+            chars += row[self.CHARACTERS]
+            attrs += row[self.ATTRIBUTES]
+        blank = w * h - len(chars)
+        chars.extend([0x20] * blank)
+        attrs.extend([constants.DEFAULTSGR] * blank)
+        return chars, attrs
+
+    def _resize_main_screen(self, screen: Row, w: int, h: int, cursor: Position,
+                            saved: list[Position]) -> tuple[Row, Position, list[Position]]:
+        """Return the main screen in the new size, its cursor, and its saved positions.
+
+        This also replaces the scrollback.
+        """
+        top = len(self._history)
+        rows = list(self._history) + self._screen_rows(screen)
+        cursor_row = top + cursor[0]
+        while len(rows) - 1 > cursor_row and not self._text_length(rows[-1]):
+            rows.pop()
+        was_full = len(rows) == top + self.h
+        # A saved position can be above the screen, but not above the scrollback
+        positions = [(cursor_row, cursor[1]), (top, 0)]
+        positions += [(max(0, top + y), x) for y, x in saved]
+        if any(len(row[self.CHARACTERS]) != w for row in rows):
+            rows, positions = self._rewrap(rows, w, cursor_row, positions)
+        (cursor_row, cursor_col), (top, _), *saved = positions
+        # Without free rows below the text, lines come back from the scrollback
+        top = max(0, len(rows) - h) if was_full else max(top, len(rows) - h)
+        # The cursor must stay visible, even if text below it is lost then
+        top = min(top, cursor_row)
+        self._history.clear()
+        self._history.extend(rows[:top])
+        self._history_new = len(self._history)
+        return (self._create_screen(rows[top:], w, h), (cursor_row - top, cursor_col),
+                [(y - top, x) for y, x in saved])
+
+    def _resize_screens(self, w: int, h: int) -> None:
+        alt = self.vt100_mode_alt_screen
+        main_screen, alt_screen = (self.screen2, self.screen) if alt else (self.screen, self.screen2)
+        # Only positions that a program has saved on the main screen move with the text
+        decsc = self.vt100_saved2 if alt else self.vt100_saved
+        saved = []
+        if decsc['by_program']:
+            saved.append((decsc['cy'], decsc['cx']))
+        if self._scp_alt_screen is False:
+            saved.append((self.vt100_saved_cy, self.vt100_saved_cx))
+
+        cursor = self._main_cursor if alt else (self.cy, self.cx)
+        main_screen, cursor, saved = self._resize_main_screen(main_screen, w, h, cursor, saved)
+        # Programs redraw the alternate screen
+        rows = [self._fit_row(row, w) for row in self._screen_rows(alt_screen)]
+        alt_screen = self._create_screen(rows, w, h)
+
+        if self._scp_alt_screen is False:
+            self.vt100_saved_cy, self.vt100_saved_cx = saved.pop()
+        if decsc['by_program']:
+            decsc['cy'], decsc['cx'] = saved.pop()
+        self.w, self.h = w, h
+        self._reset_layout()
+        if alt:
+            self.screen, self.screen2 = alt_screen, main_screen
+            self._main_cursor = cursor
+            self.cursor_restore(self.cy, self.cx)
+        else:
+            self.screen, self.screen2 = main_screen, alt_screen
+            self.cy, self.cx = cursor
 
     # Scrolling functions
     def scroll_area_up(self, y0, y1, n = 1):
@@ -599,6 +788,8 @@ class Terminal(object):
                 # Alternate screen mode
                 if ((state and not self.vt100_mode_alt_screen) or
                     (not state and self.vt100_mode_alt_screen)):
+                    if state:
+                        self._main_cursor = (self.cy, self.cx)
                     self.screen, self.screen2 = self.screen2, self.screen
                     self._line_width = None
                     self.vt100_saved, self.vt100_saved2 = self.vt100_saved2, self.vt100_saved
@@ -664,6 +855,7 @@ class Terminal(object):
         self.vt100_saved['charset_g'] = self.vt100_charset_g[:]
         self.vt100_saved['mode_autowrap'] = self.vt100_mode_autowrap
         self.vt100_saved['mode_origin'] = self.vt100_mode_origin
+        self.vt100_saved['by_program'] = True
 
     def esc_DECRC(self):
         # Retore cursor
@@ -1021,6 +1213,7 @@ class Terminal(object):
         # Save cursor position
         self.vt100_saved_cx = self.cx
         self.vt100_saved_cy = self.cy
+        self._scp_alt_screen = self.vt100_mode_alt_screen
 
     def csi_RCP(self, p):
         # Restore cursor position
@@ -1156,11 +1349,18 @@ class Terminal(object):
 
     # External interface
     def set_size(self, w: int, h: int) -> bool:
+        """Change the size and keep the text. Return False if the size is not supported.
+
+        After a changed size, take_history() returns all lines again, because their number
+        can be different. Replace all older lines with them, or use history().
+        """
         if not (self.MIN_SIZE <= w <= self.MAX_SIZE and self.MIN_SIZE <= h <= self.MAX_SIZE):
             return False
-        self.w = w
-        self.h = h
-        self.reset_screen()
+        if (w, h) != (self.w, self.h):
+            old_size = (self.w, self.h)
+            self._resize_screens(w, h)
+            logger.debug("Resized the terminal from %dx%d to %dx%d, %d lines are in the scrollback",
+                         *old_size, w, h, len(self._history))
         return True
 
     def read(self) -> bytes:
@@ -1209,11 +1409,9 @@ class Terminal(object):
     def _dump_line(self, chars: array.array, attrs: array.array) -> Line:
         # A saved row may be wider or narrower than the screen
         w = len(chars)
-        text = chars.tobytes().decode(self.CELL_ENCODING, 'surrogatepass')
-        if self.utf8_charwidth(max(chars)) > 1:
-            # Wide characters need more columns, so the last ones may not fit
-            widths = itertools.accumulate(map(self.utf8_charwidth, chars))
-            text = text[:sum(width <= w for width in widths)]
+        # Wide characters need more columns, so the last ones may not fit
+        text = chars[:self._fitting_cells(chars, w)].tobytes().decode(
+            self.CELL_ENCODING, 'surrogatepass')
         attrs = attrs[:]
         self._remove_marks(attrs)
         # Most lines have only one attribute, and counting it is faster than grouping

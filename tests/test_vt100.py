@@ -548,7 +548,7 @@ def test_wide_characters_at_the_right_edge(feed, data, rows):
 
 
 @pytest.mark.parametrize('clear', [lambda term: term.write(b'\x1bc'),
-                                   lambda term: term.set_size(5, 3)], ids=['RIS', 'set_size'])
+                                   lambda term: term.write(b'\x1b[2J')], ids=['RIS', 'ED'])
 def test_line_width_is_forgotten_when_the_screen_is_cleared(clear):
     term = Terminal(5, 3)
     term.write('\u4e2d\u4e2d'.encode())
@@ -685,9 +685,9 @@ def test_other_changes_save_nothing(rows_term, sequence):
     assert history_text(rows_term) == []
 
 
-def test_resizing_saves_nothing(rows_term):
+def test_shorter_window_saves_the_top_lines(rows_term):
     rows_term.set_size(8, 3)
-    assert history_text(rows_term) == []
+    assert history_text(rows_term) == ['r0', 'r1']
 
 
 @pytest.mark.parametrize('region', [b'', b'\x1b[1;3r', b'\x1b[2;4r'])
@@ -796,11 +796,12 @@ def test_history_survives_a_reset(rows_term, feed, sequence):
 
 
 @pytest.mark.parametrize('columns', [4, 30])
-def test_history_keeps_its_width_after_resizing(rows_term, columns):
+def test_history_gets_the_new_width(rows_term, columns):
     rows_term.write(b'\x1b[5;1H\n')
     rows_term.set_size(columns, 5)
     history = rows_term.take_history()
-    assert [''.join(i for i in line if isinstance(i, str)) for line in history] == ['r0'.ljust(10)]
+    assert [''.join(i for i in line if isinstance(i, str)) for line in history] == \
+        ['r0'.ljust(columns)]
 
 
 @pytest.mark.parametrize('clear', [lambda term: term.set_size(100, 30),
@@ -999,3 +1000,357 @@ def test_marks_are_not_visible():
     assert term.dump()[1] == [['', red, 'bbbbb'],
                               ['', red, 'cc', '', (0, 0, constants.DEFAULTSGR), '   ']]
     assert term.take_history() == [['', red, 'aaaaa']]
+
+
+# Resizing
+
+def text_rows(term):
+    """Return the text of the scrollback rows and of the screen rows."""
+    history = [line_text(term._dump_line(*row)) for row in term._history]
+    return history, [row_text(term, y) for y in range(term.h)]
+
+
+def resized(data, *sizes, first=(5, 4)):
+    """Return a terminal with some output that was then resized."""
+    term = Terminal(*first)
+    term.write(data.encode())
+    for size in sizes:
+        assert term.set_size(*size)
+        assert_buffer_sizes(term)
+        assert all(len(cells) == term.w for row in term._history for cells in row)
+    return term
+
+
+def test_same_size_changes_nothing():
+    term = resized('abcdefg\x1b[2;3r\x1b[2;4H\x1b[31m')
+    before = [buffer[:] for buffer in term.screen]
+    assert term.set_size(5, 4)
+    assert list(term.screen) == before
+    assert (term.cy, term.cx) == (1, 3)
+    assert (term.scroll_area_y0, term.scroll_area_y1) == (1, 3)
+
+
+@pytest.mark.parametrize('size, history, screen', [
+    ((3, 4), [], ['abc', 'def', 'g', '>']),
+    ((3, 2), ['abc', 'def'], ['g', '>']),
+    ((10, 4), [], ['abcdefg', '>', '', '']),
+    ((5, 2), ['abcde'], ['fg', '>']),
+    ((5, 6), [], ['abcde', 'fg', '>', '', '', '']),
+])
+def test_text_is_wrapped_again(size, history, screen):
+    term = resized('abcdefg\r\n>', size)
+    assert text_rows(term) == (history, screen)
+    assert (term.cy, term.cx) == (screen.index('>'), 1)
+
+
+def test_rows_that_are_not_wrapped_stay_separate():
+    term = resized('abcde\r\nfg\r\n>', (10, 4))
+    assert text_rows(term) == ([], ['abcde', 'fg', '>', ''])
+
+
+def test_resizing_keeps_colors():
+    term = resized('\x1b[31mabc\x1b[32mdefg\x1b[41m \x1b[m\r\n>', (4, 4))
+    assert text_rows(term)[1] == ['abcd', 'efg', '>', '']
+    assert [cell_attr(term, y, x) & 0xff00 for y, x in [(0, 2), (0, 3), (1, 2)]] == \
+        [0x100, 0x200, 0x200]
+    # Colored blank cells are part of the text, and new cells have the default colors
+    assert cell_attr(term, 1, 3) & 0xff == 1
+    assert cell_attr(term, 2, 0) == cell_attr(term, 3, 0) == constants.DEFAULTSGR
+
+
+@pytest.mark.parametrize('data, size, rows', [
+    ('\u4e2d\u4e2d\u4e2da\r\n>', (4, 4), ['\u4e2d\u4e2d', '\u4e2da', '>', '']),
+    ('\u4e2d\u4e2d\u4e2da\r\n>', (3, 4), ['\u4e2d', '\u4e2d', '\u4e2da', '>']),
+    ('\u4e2d\u4e2d\u4e2da\r\n>', (8, 4), ['\u4e2d\u4e2d\u4e2da', '>', '', '']),
+    ('a\u4e2d\u4e2d\r\n>', (4, 4), ['a\u4e2d', '\u4e2d', '>', '']),
+])
+def test_wide_characters_are_wrapped_again(data, size, rows):
+    assert text_rows(resized(data, size))[1] == rows
+
+
+@pytest.mark.parametrize('data, line', [
+    # Deleting characters moves the mark to the left, and text can follow it
+    ('abcdefg\x1b[1;1H\x1b[2P\x1b[1;4HXY\r\n\n>', 'cdeXYfg'),
+    ('\u4e2d\u4e2d\u4e2d\x1b[1;3Hx\r\n\n>', '\u4e2d\u4e2dx\u4e2d'),
+], ids=['deleted characters', 'wide characters'])
+def test_text_after_a_mark_is_kept(data, line):
+    assert text_rows(resized(data, (12, 4)))[1][0] == line
+
+
+def test_old_text_hidden_by_wide_characters_does_not_appear():
+    term = resized('abcde\r\u4e2d\u4e2d\r\n>')
+    assert line_text(term.dump()[1][0]) == '\u4e2d\u4e2dc'
+    term.set_size(12, 4)
+    assert text_rows(term)[1][0] == '\u4e2d\u4e2dc'
+
+
+def test_cursor_after_the_last_column():
+    term = resized('abcde', (8, 4))
+    assert (term.cy, term.cx) == (0, 5)
+    term.write(b'f')
+    assert row_text(term) == 'abcdef'
+    term = resized('abcde', (5, 3))
+    term.write(b'f')
+    assert text_rows(term)[1] == ['abcde', 'f', '']
+
+
+def test_column_equal_to_the_new_width_stays():
+    term = resized('abc', (3, 4))
+    term.write(b'd')
+    assert text_rows(term)[1] == ['abc', 'd', '', '']
+
+
+def test_line_with_the_cursor_is_cut():
+    term = resized('one two\r\n$ abcdefgh', (3, 4))
+    # The line above is wrapped, the rows of the command are not
+    assert text_rows(term) == (['one'], [' tw', 'o', '$ a', 'def'])
+    assert (term.cy, term.cx) == (3, 2)
+    term.set_size(5, 4)
+    assert text_rows(term) == ([], ['one t', 'wo', '$ a', 'def'])
+
+
+def test_line_with_the_cursor_keeps_its_rows_when_resized_twice():
+    term = resized('$ abcdefgh', (4, 4), (3, 4))
+    assert text_rows(term) == ([], ['$ a', 'def', '', ''])
+    assert marked_rows(term) == [0]
+
+
+@pytest.mark.parametrize('height, rows', [
+    (2, (['aaaaabbbb'], ['bccc', '>'])), (3, ([], ['aaaaabbbb', 'bccc', '>'])),
+])
+def test_scrollback_line_that_continues_on_the_screen(height, rows):
+    assert text_rows(resized('aaaaabbbbbccc\r\n>', (9, height), first=(5, 2))) == rows
+
+
+def test_taller_window_brings_lines_back(rows_term):
+    rows_term.write(b'\r\nr5\r\nr6')
+    rows_term.set_size(10, 6)
+    assert text_rows(rows_term) == (['r0'], ['r1', 'r2', 'r3', 'r4', 'r5', 'r6'])
+    assert (rows_term.cy, rows_term.cx) == (5, 2)
+    rows_term.set_size(10, 9)
+    assert text_rows(rows_term) == ([], ['r0', 'r1', 'r2', 'r3', 'r4', 'r5', 'r6', '', ''])
+
+
+def test_empty_last_row_with_the_cursor_brings_lines_back(rows_term):
+    rows_term.write(b'\r\n')
+    rows_term.set_size(10, 6)
+    assert text_rows(rows_term) == ([], ['r0', 'r1', 'r2', 'r3', 'r4', ''])
+
+
+def test_wider_window_brings_lines_back():
+    term = resized('a\r\nb\r\nccccccc\r\n>', (10, 3), first=(5, 3))
+    assert text_rows(term) == (['a'], ['b', 'ccccccc', '>'])
+
+
+@pytest.mark.parametrize('size', [(10, 9), (20, 5)])
+def test_no_lines_come_back_after_clear(rows_term, size):
+    rows_term.write(b'\r\nr5\x1b[H\x1b[2J>')
+    rows_term.set_size(*size)
+    assert text_rows(rows_term) == (['r0'], ['>'] + [''] * (size[1] - 1))
+
+
+def test_blank_rows_are_removed_first(rows_term):
+    rows_term.write(b'\x1b[3;1H\x1b[J')
+    rows_term.set_size(10, 3)
+    assert text_rows(rows_term) == ([], ['r0', 'r1', ''])
+
+
+def test_text_below_the_cursor(rows_term):
+    rows_term.write(b'\x1b[2;1H')
+    rows_term.set_size(10, 4)
+    assert text_rows(rows_term) == (['r0'], ['r1', 'r2', 'r3', 'r4'])
+    assert rows_term.cy == 0
+    # The cursor stays visible, so the last line does not fit
+    rows_term.set_size(10, 3)
+    assert text_rows(rows_term) == (['r0'], ['r1', 'r2', 'r3'])
+    assert rows_term.cy == 0
+
+
+def test_row_whose_next_row_does_not_fit_is_not_marked():
+    term = resized('ab\r\ncccccd\x1b[H', (5, 2))
+    assert text_rows(term) == ([], ['ab', 'ccccc'])
+    assert marked_rows(term) == []
+
+
+def test_row_before_removed_blank_rows_is_not_marked():
+    # The space wraps to a row that is blank then
+    term = resized('a\r\nbbbbb \x1b[H', (5, 2))
+    assert text_rows(term) == ([], ['a', 'bbbbb'])
+    assert marked_rows(term) == []
+
+
+def test_alternate_screen_is_cut_and_the_main_screen_wrapped():
+    term = resized('abcdefg\r\n>\x1b7\x1b[?47h\x1b[2J\x1b[H12345\x1b[4;5H*', (3, 3))
+    assert [row_text(term, y) for y in range(3)] == ['123', '', '']
+    assert (term.cy, term.cx) == (2, 2)
+    term.write(b'\x1b[?47l\x1b8')
+    assert text_rows(term) == (['abc'], ['def', 'g', '>'])
+    assert (term.cy, term.cx) == (2, 1)
+
+
+def test_hidden_alternate_screen_is_cut():
+    term = resized('\x1b[?47h12345\x1b[?47l', (3, 3), (6, 3))
+    term.write(b'\x1b[?47h')
+    assert row_text(term) == '123'
+
+
+def test_main_cursor_moves_with_several_resizes_on_the_alternate_screen():
+    term = resized('abcdefg\r\n>\x1b7\x1b[?47h\x1b[H', (3, 3), (5, 2), (8, 4))
+    term.write(b'\x1b[?47l\x1b8')
+    assert text_rows(term) == ([], ['abcdefg', '>', '', ''])
+    assert (term.cy, term.cx) == (1, 1)
+
+
+SAVE_AND_RESTORE = pytest.mark.parametrize('save, restore', [
+    ('\x1b7', b'\x1b8'), ('\x1b[s', b'\x1b[u'),
+], ids=['DECSC', 'SCP'])
+
+
+@SAVE_AND_RESTORE
+@pytest.mark.parametrize('column, size, expected', [
+    (0, (3, 4), (0, 2)), (1, (3, 4), (1, 0)), (2, (3, 4), (1, 1)), (2, (10, 4), (0, 7)),
+    # In the blank part of the row
+    (4, (3, 4), (1, 1)), (4, (10, 4), (0, 7)),
+])
+def test_saved_position_moves_with_its_text(save, restore, column, size, expected):
+    # The position is in the second row, which contains "fg"
+    term = resized(f'abcdefg\x1b[2;{column + 1}H{save}\x1b[4;1H>', size)
+    term.write(restore)
+    assert (term.cy, term.cx) == expected
+
+
+@SAVE_AND_RESTORE
+def test_saved_position_in_the_scrollback_comes_back(rows_term, save, restore):
+    rows_term.write(b'\x1b[1;2H' + save.encode() + b'\x1b[5;1H')
+    rows_term.set_size(10, 2)
+    rows_term.write(restore)
+    assert (rows_term.cy, rows_term.cx) == (0, 1)
+    rows_term.write(b'\x1b[2;1H')
+    rows_term.set_size(10, 5)
+    rows_term.write(restore)
+    assert (rows_term.cy, rows_term.cx) == (0, 1)
+
+
+def test_position_saved_with_scp_before_the_alternate_screen(rows_term):
+    rows_term.write(b'\x1b[s\x1b[?47h\x1b[H')
+    rows_term.set_size(10, 3)
+    rows_term.write(b'\x1b[?47l\x1b[u')
+    assert (rows_term.cy, rows_term.cx) == (2, 2)
+
+
+def test_position_saved_on_the_alternate_screen_does_not_move(rows_term):
+    rows_term.write(b'\x1b[?47h\x1b[2;2H\x1b[s\x1b7')
+    rows_term.set_size(10, 3)
+    for restore in [b'\x1b[u', b'\x1b8']:
+        rows_term.write(b'\x1b[H' + restore)
+        assert (rows_term.cy, rows_term.cx) == (1, 1)
+
+
+@pytest.mark.parametrize('restore', [b'\x1b8', b'\x1b[u'])
+def test_restoring_without_saving_after_lines_came_back(rows_term, restore):
+    rows_term.write(b'\r\nr5')
+    rows_term.set_size(10, 6)
+    rows_term.write(restore)
+    assert (rows_term.cy, rows_term.cx) == (0, 0)
+
+
+def test_restoring_after_a_soft_reset_and_a_resize(rows_term):
+    rows_term.write(b'\r\nr5\x1b[3;2H\x1b7\x1b[s\x1b[!p\x1b[5;1H')
+    rows_term.set_size(10, 6)
+    rows_term.write(b'\x1b8')
+    assert (rows_term.cy, rows_term.cx) == (2, 1)
+    rows_term.write(b'\x1b[u')
+    assert (rows_term.cy, rows_term.cx) == (0, 0)
+
+
+def test_scrollback_rows_of_another_width():
+    term = Terminal(80, 4)
+    term.write(b'\x1b[?40h\x1b[?3h' + b'x' * 100 + b'\r\n\n\n\n\x1b[?3l1\r\n2\r\n3\r\n4')
+    assert {len(chars) for chars, _ in term._history} == {132}
+    # Only the height changes
+    term.set_size(80, 7)
+    assert_buffer_sizes(term)
+    history, screen = text_rows(term)
+    assert (history, screen) == ([], ['x' * 80, 'x' * 20, '1', '2', '3', '4', ''])
+
+
+def test_history_after_a_resize_is_not_taken_yet(rows_term):
+    rows_term.write(b'\r\nr5\r\nr6')
+    assert history_text(rows_term) == ['r0', 'r1']
+    rows_term.set_size(20, 5)
+    assert history_text(rows_term) == ['r0', 'r1']
+    assert rows_term.take_history() == []
+
+
+def test_narrower_window_keeps_the_history_limit():
+    term = Terminal(6, 2, history_lines=3)
+    term.write(b'aaaaaa\r\nbbbbbb\r\nc\r\n>')
+    term.set_size(3, 2)
+    assert text_rows(term) == (['aaa', 'bbb', 'bbb'], ['c', '>'])
+
+
+def test_resizing_resets_the_region_and_the_tab_stops(term):
+    term.write(b'\x1b[2;5r\x1b[3g')
+    term.set_size(30, 10)
+    assert (term.scroll_area_y0, term.scroll_area_y1) == (0, 10)
+    assert term.tab_stops == [0, 8, 16, 24]
+
+
+def test_resize_is_logged_once_without_text(rows_term, caplog):
+    caplog.set_level('DEBUG', logger='aqterm.vt100')
+    rows_term.set_size(8, 3)
+    assert [record.getMessage() for record in caplog.records] == [
+        'Resized the terminal from 10x5 to 8x3, 2 lines are in the scrollback']
+
+
+def random_line(rng):
+    """Return a line that does not end with a blank cell."""
+    line = ''
+    for _ in range(rng.randrange(6)):
+        line += '\x1b[%dm' % rng.choice([0, 31, 42])
+        line += ''.join(rng.choice('ab \u4e2d') for _ in range(rng.randrange(20)))
+    return line + '\x1b[mx' if line else ''
+
+
+def line_with_cursor(term, rows):
+    """Return the first and the last row of the line with the cursor."""
+    first = last = len(term._history) + term.cy
+    while first and is_marked(rows[first - 1]):
+        first -= 1
+    while is_marked(rows[last]):
+        last += 1
+    return first, last
+
+
+def all_rows(term):
+    return list(term._history) + [term.peek(y, 0, y + 1, term.w) for y in range(term.h)]
+
+
+@pytest.mark.parametrize('seed', range(150))
+def test_text_is_the_same_after_returning_to_the_first_size(seed):
+    rng = random.Random(seed)
+    term = Terminal(rng.randrange(2, 30), rng.randrange(2, 12))
+    command = 'x' * rng.randrange(40)
+    lines = [random_line(rng) for _ in range(rng.randrange(25))]
+    term.write('\r\n'.join(lines + [command]).encode())
+    size = (term.w, term.h)
+    rows = all_rows(term)
+    first, last = line_with_cursor(term, rows)
+    column, smallest = term.cx, term.w
+    alternate = rng.random() < 0.3
+    if alternate:
+        term.write(b'\x1b7\x1b[?47h\x1b[2J\x1b[H')
+    for _ in range(rng.randrange(1, 6)):
+        term.set_size(rng.randrange(2, 30), rng.randrange(2, 12))
+        assert_buffer_sizes(term)
+        smallest = min(smallest, term.w)
+    term.set_size(*size)
+    if alternate:
+        term.write(b'\x1b[?47l\x1b8')
+    after = all_rows(term)
+    first_after, last_after = line_with_cursor(term, after)
+    assert after[:first_after] == rows[:first]
+    assert last_after - first_after == last - first
+    if smallest >= min(len(command), size[0]):
+        assert after[first_after:last_after + 1] == rows[first:last + 1]
+        assert term.cx == column
