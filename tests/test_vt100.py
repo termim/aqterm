@@ -40,6 +40,10 @@ def foreground(attr):
     return (attr & 0x0000ff00) >> 8
 
 
+def background(attr):
+    return attr & 0x000000ff
+
+
 def test_init(term):
     assert term.w == 80
     assert term.h == 24
@@ -239,6 +243,66 @@ def test_sgr_256_colors(term):
     assert foreground(term.attr) == 196
     term.write(b'\x1b[48;5;17m')
     assert term.attr & 0xff == 17
+
+
+@pytest.mark.parametrize('color', range(8))
+def test_bright_foreground(term, feed, color):
+    feed(term, b'\x1b[42;%dm' % (90 + color))
+    assert foreground(term.attr) == 8 + color
+    assert background(term.attr) == 2
+    assert not term.attr & (constants.SGR39 | constants.SGR49)
+
+
+@pytest.mark.parametrize('color', range(8))
+def test_bright_background(term, feed, color):
+    feed(term, b'\x1b[32;%dm' % (100 + color))
+    assert background(term.attr) == 8 + color
+    assert foreground(term.attr) == 2
+    assert not term.attr & (constants.SGR39 | constants.SGR49)
+
+
+@pytest.mark.parametrize('bright, indexed', [(b'91', b'38;5;9'), (b'104', b'48;5;12')])
+def test_bright_colors_are_palette_colors(term, bright, indexed):
+    term.write(b'\x1b[%sm' % bright)
+    attr = term.attr
+    term.write(b'\x1b[0;%sm' % indexed)
+    assert term.attr == attr
+
+
+@pytest.mark.parametrize('sequence, other', [(b'91', constants.SGR49),
+                                             (b'101', constants.SGR39)])
+def test_bright_color_keeps_the_other_default_color(term, sequence, other):
+    term.write(b'\x1b[%sm' % sequence)
+    assert term.attr & constants.DEFAULTSGR == other
+
+
+def test_default_colors_after_bright_colors(term):
+    term.write(b'\x1b[91;101;39m')
+    assert term.attr & constants.DEFAULTSGR == constants.SGR39
+    term.write(b'\x1b[91;49m')
+    assert term.attr & constants.DEFAULTSGR == constants.SGR49
+    term.write(b'\x1b[91;101;0m')
+    assert term.attr == constants.DEFAULTSGR
+
+
+def test_bright_and_basic_colors_replace_each_other(term):
+    term.write(b'\x1b[97;107;31;42m')
+    assert (foreground(term.attr), background(term.attr)) == (1, 2)
+    term.write(b'\x1b[96;105m')
+    assert (foreground(term.attr), background(term.attr)) == (14, 13)
+
+
+def test_bright_colors_with_other_attributes(term):
+    term.write(b'\x1b[1;91;104;4mx')
+    assert cell_attr(term, 0, 0) == constants.SGR1 | constants.SGR4 | 9 << 8 | 12
+
+
+@pytest.mark.parametrize('code', [89, 98, 99, 108])
+def test_codes_next_to_the_bright_colors_are_ignored(term, code):
+    term.write(b'\x1b[1;31;42m')
+    attr = term.attr
+    term.write(b'\x1b[%dm' % code)
+    assert term.attr == attr
 
 
 @pytest.mark.parametrize('sequence', [b'\x1b[1;4:3m', b'\x1b[1;38:5:196m'])

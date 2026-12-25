@@ -1200,6 +1200,12 @@ class Terminal(object):
             elif m == 49:
                 # Default bg color
                 self.attr |= constants.SGR49
+            elif m >= 90 and m <= 97:
+                # Bright foreground, the same as 38;5;8 to 38;5;15
+                self.attr = (self.attr & (0xffff00ff ^ constants.SGR39)) | ((m - 90 + 8) << 8)
+            elif m >= 100 and m <= 107:
+                # Bright background, the same as 48;5;8 to 48;5;15
+                self.attr = (self.attr & (0xffffff00 ^ constants.SGR49)) | (m - 100 + 8)
 
     def csi_DSR(self, p):
         # Device status report

@@ -6,6 +6,7 @@ import pytest
 from qtpy import QtCore, QtGui, QtTest, QtWidgets
 
 from aqterm import constants
+from aqterm.schemes import ColorScheme
 from aqterm.terminal import TerminalWidget
 from aqterm.vt100 import Terminal
 
@@ -357,6 +358,47 @@ def test_only_complete_columns_are_counted(widget, session):
         unused = width - 16 - widget.column_count() * widget._char_width
         assert 0 <= unused < widget._char_width
         assert session.sizes[-1] == engine_size(widget)
+
+
+@pytest.fixture(params=['default', 'Tango Original'])
+def colored_widget(request, widget):
+    if request.param != 'default':
+        path = dict(ColorScheme.list_schemes())[request.param]
+        widget.setColorScheme(ColorScheme.load_schema(path))
+    return widget
+
+
+@pytest.mark.parametrize('bold', [b'', b'1;'])
+def test_bright_backgrounds_are_painted(colored_widget, bold):
+    widget = colored_widget
+    # Blank cells do not depend on the font. The cursor ends up in another row.
+    cells = b''.join(b'\x1b[%s%dm ' % (bold, 100 + color) for color in range(8))
+    show(widget, cells + b'\x1b[0m\r\n')
+    image = widget.grab().toImage()
+    y = widget._char_height // 2
+    for color in range(8):
+        x = color * widget._char_width + widget._char_width // 2
+        expected = widget.scheme.color(color, intense=True).getRgb()
+        assert image.pixelColor(x, y).getRgb() == expected
+
+
+@pytest.mark.parametrize('sequence, foreground, background', [
+    # Colors are pairs of a basic color and whether it is intense
+    (b'31', (1, False), None), (b'1;31', (1, True), None),
+    (b'91', (1, True), None), (b'1;91', (1, True), None),
+    (b'32;41', (2, False), (1, False)), (b'1;32;41', (2, True), (1, False)),
+    (b'32;101', (2, False), (1, True)), (b'1;32;101', (2, True), (1, True)),
+    (b'91;104;7', (4, True), (1, True)),
+])
+def test_text_colors(colored_widget, sequence, foreground, background):
+    widget = colored_widget
+    show(widget, b'\x1b[%smx' % sequence)
+    style = next(item for item in widget._screen[0] if isinstance(item, tuple))
+    colors = widget.mapToStyle(*style)[:2]
+    scheme = widget.scheme
+    expected = [scheme.color(*foreground),
+                scheme.color(*background) if background else scheme.background()]
+    assert [color.getRgb() for color in colors] == [color.getRgb() for color in expected]
 
 
 def test_unused_space_shows_the_background(widget):
