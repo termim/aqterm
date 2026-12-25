@@ -33,3 +33,15 @@ DEFAULTSGR = SGR39 | SGR49
 # Marks the last cell of a row that continues on the next row. It is not visible outside
 # the engine. It must be higher than all other bits.
 WRAPPED = 0x40000000
+
+# Mouse buttons in reports to the program. A wheel step is a press without a release.
+MOUSE_LEFT = 0
+MOUSE_MIDDLE = 1
+MOUSE_RIGHT = 2
+MOUSE_WHEEL_UP = 64
+MOUSE_WHEEL_DOWN = 65
+
+# Keys that were held during a mouse event. They are added to the button.
+MOUSE_SHIFT = 4
+MOUSE_ALT = 8
+MOUSE_CTRL = 16

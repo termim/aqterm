@@ -1405,3 +1405,127 @@ def test_text_is_the_same_after_returning_to_the_first_size(seed):
     if smallest >= min(len(command), size[0]):
         assert after[first_after:last_after + 1] == rows[first:last + 1]
         assert term.cx == column
+
+
+# Mouse modes
+
+@pytest.mark.parametrize('data, tracking, sgr', [
+    (b'\x1b[?1000h', 1000, False),
+    (b'\x1b[?1002h', 1002, False),
+    (b'\x1b[?1006h', 0, True),
+    (b'\x1b[?1006;1000h', 1000, True),
+    (b'\x1b[?1000h\x1b[?1002h', 1002, False),
+    (b'\x1b[?1002h\x1b[?1000h', 1000, False),
+    (b'\x1b[?1000h\x1b[?1000l', 0, False),
+    (b'\x1b[?1002h\x1b[?1002l', 0, False),
+    (b'\x1b[?1002h\x1b[?1000l', 0, False),
+    (b'\x1b[?1000h\x1b[?1002l', 0, False),
+    (b'\x1b[?1002;1006h\x1b[?1002l', 0, True),
+    (b'\x1b[?1002;1006h\x1b[?1006l', 1002, False),
+    (b'\x1b[?1002;1006h\x1bc', 0, False),
+    (b'\x1b[?1002;1006h\x1b[!p', 0, False),
+    (b'\x1b[?1003h', 0, False),
+    (b'\x1b[?1000h\x1b[?1003h', 1000, False),
+])
+def test_mouse_modes(term, feed, data, tracking, sgr):
+    feed(term, data)
+    assert (term.vt100_mode_mouse, term.vt100_mode_mouse_sgr) == (tracking, sgr)
+    assert row_text(term) == ''
+    assert term.read() == b''
+
+
+def test_changed_mouse_tracking_is_logged(caplog):
+    caplog.set_level('DEBUG', logger='aqterm.vt100')
+    term = Terminal(80, 24)
+    term.write(b'\x1b[?1000l\x1b[!p\x1bc\x1b[?1006h')
+    assert caplog.records == []
+    term.write(b'\x1b[?1000h\x1b[?1000h\x1b[?1002h\x1b[?1002l\x1b[?1002l')
+    term.write(b'\x1b[?1000h\x1b[!p\x1b[?1000h\x1bc')
+    modes = [record.args[0] for record in caplog.records]
+    assert modes == [1000, 1002, 0, 1000, 0, 1000, 0]
+
+
+# Mouse reports
+
+SGR = b'\x1b[?1006h'
+
+
+@pytest.fixture
+def wide_term():
+    return Terminal(300, 300)
+
+
+@pytest.mark.parametrize('button, code', [
+    (constants.MOUSE_LEFT, 0), (constants.MOUSE_MIDDLE, 1), (constants.MOUSE_RIGHT, 2),
+    (constants.MOUSE_WHEEL_UP, 64), (constants.MOUSE_WHEEL_DOWN, 65),
+])
+def test_mouse_press(term, button, code):
+    term.write(b'\x1b[?1000h')
+    assert term.mouse_report('press', button, 4, 2) == b'\x1b[M' + bytes([32 + code, 37, 35])
+    term.write(SGR)
+    assert term.mouse_report('press', button, 4, 2) == b'\x1b[<%d;5;3M' % code
+    assert term.read() == b''
+
+
+@pytest.mark.parametrize('button', [0, 1, 2])
+def test_mouse_release_and_move(term, button):
+    term.write(b'\x1b[?1002h')
+    assert term.mouse_report('release', button, 0, 0) == b'\x1b[M#!!'
+    assert term.mouse_report('move', button, 0, 0) == b'\x1b[M' + bytes([64 + button, 33, 33])
+    term.write(SGR)
+    assert term.mouse_report('release', button, 0, 0) == b'\x1b[<%d;1;1m' % button
+    assert term.mouse_report('move', button, 0, 0) == b'\x1b[<%d;1;1M' % (32 + button)
+
+
+@pytest.mark.parametrize('modifiers', [
+    constants.MOUSE_SHIFT, constants.MOUSE_ALT, constants.MOUSE_CTRL,
+    constants.MOUSE_SHIFT + constants.MOUSE_ALT + constants.MOUSE_CTRL,
+])
+def test_mouse_modifiers(term, modifiers):
+    term.write(b'\x1b[?1002h')
+    codes = {'press': 2, 'release': 3, 'move': 34}
+    for action, code in codes.items():
+        expected = b'\x1b[M' + bytes([32 + code + modifiers, 33, 33])
+        assert term.mouse_report(action, 2, 0, 0, modifiers) == expected
+    term.write(SGR)
+    assert term.mouse_report('release', 2, 0, 0, modifiers) == b'\x1b[<%d;1;1m' % (2 + modifiers)
+
+
+@pytest.mark.parametrize('sgr', [b'', SGR])
+def test_unwanted_mouse_events(term, sgr):
+    term.write(sgr)
+    for action in ['press', 'release', 'move']:
+        assert term.mouse_report(action, 0, 1, 1) == b''
+    term.write(b'\x1b[?1000h')
+    assert term.mouse_report('press', 0, 1, 1) != b''
+    assert term.mouse_report('release', 0, 1, 1) != b''
+    assert term.mouse_report('move', 0, 1, 1) == b''
+
+
+@pytest.mark.parametrize('action', ['press', 'release', 'move'])
+def test_mouse_outside_the_screen(term, action):
+    for mode in [b'\x1b[?1002h', SGR]:
+        term.write(mode)
+        assert term.mouse_report(action, 0, -5, -1) == term.mouse_report(action, 0, 0, 0)
+        assert term.mouse_report(action, 0, 80, 500) == term.mouse_report(action, 0, 79, 23)
+
+
+# Columns and rows are counted from 1 here, as in the report
+@pytest.mark.parametrize('col, row, reported', [
+    (95, 96, (95, 96)), (96, 95, (96, 95)), (223, 223, (223, 223)),
+    (224, 1, None), (1, 224, None), (300, 300, None),
+])
+def test_legacy_mouse_limit(wide_term, col, row, reported):
+    wide_term.write(b'\x1b[?1002h')
+    limited = bytes([32 + min(col, 223), 32 + min(row, 223)])
+    press = wide_term.mouse_report('press', 0, col - 1, row - 1)
+    assert press == (b'\x1b[M ' + limited if reported else b'')
+    wheel = wide_term.mouse_report('press', 64, col - 1, row - 1)
+    assert wheel == (b'\x1b[M`' + limited if reported else b'')
+    assert wide_term.mouse_report('move', 0, col - 1, row - 1) == b'\x1b[M@' + limited
+    assert wide_term.mouse_report('release', 0, col - 1, row - 1) == b'\x1b[M#' + limited
+
+
+def test_sgr_mouse_has_no_limit(wide_term):
+    wide_term.write(b'\x1b[?1002h' + SGR)
+    assert wide_term.mouse_report('press', 0, 223, 299) == b'\x1b[<0;224;300M'

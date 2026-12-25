@@ -41,6 +41,9 @@ class Terminal(object):
     # Longer sequences are discarded
     MAX_SEQUENCE_LENGTH = 256
 
+    # Legacy mouse reports send 32 plus the column or row as one byte
+    LEGACY_MOUSE_LIMIT = 223
+
     # CSI sequences starting with one of these prefixes have a private meaning. Only
     # the functions listed here support them.
     CSI_PRIVATE_PREFIXES = ('<', '=', '?')
@@ -199,6 +202,9 @@ class Terminal(object):
         # Width of the cells left of a position in a row, as (y, x, width), or None if it
         # is not known. Any change of the cells must clear it.
         self._line_width = None
+        # Mouse events that the program wants: 0 for none, 1000 for buttons, or 1002 for
+        # buttons and drags. A reset compares this with the new mode.
+        self.vt100_mode_mouse = 0
         self.reset_hard()
 
     # Reset functions
@@ -246,6 +252,8 @@ class Terminal(object):
         self.vt100_mode_autowrap = True
         self.vt100_mode_cursor = True
         self.vt100_mode_backspace = False
+        self._set_mouse_tracking(0)
+        self.vt100_mode_mouse_sgr = False
         # Init SCP state
         self.vt100_saved_cx = 0
         self.vt100_saved_cy = 0
@@ -800,6 +808,17 @@ class Terminal(object):
             elif m == '?67':
                 # Backspace/delete
                 self.vt100_mode_backspace = state
+            elif m in ('?1000', '?1002'):
+                # Mouse tracking. The last mode applies, and resetting either turns it off.
+                self._set_mouse_tracking(int(m[1:]) if state else 0)
+            elif m == '?1006':
+                # SGR format for mouse reports
+                self.vt100_mode_mouse_sgr = state
+
+    def _set_mouse_tracking(self, mode: int) -> None:
+        if mode != self.vt100_mode_mouse:
+            logger.debug("Mouse tracking mode is now %d", mode)
+        self.vt100_mode_mouse = mode
 
     def ctrl_SO(self):
         # Shift out
@@ -1415,6 +1434,33 @@ class Terminal(object):
                 if self.vt100_mode_lfnewline and char == 13:
                     o += chr(10)
         return self.utf8_encode(o)
+
+    def mouse_report(self, action: str, button: int, col: int, row: int,
+                     modifiers: int = 0) -> bytes:
+        """Return the bytes that tell the program about a mouse event.
+
+        The action is 'press', 'release', or 'move', which means a drag. The button and the
+        modifiers are MOUSE_ constants. The column and row start at 0, and are limited to
+        the screen.
+
+        The result is empty if the program does not want the event, or if the legacy format
+        cannot express the position of a press. Send it as is: pipe() would change it.
+        """
+        if not self.vt100_mode_mouse or (action == 'move' and self.vt100_mode_mouse != 1002):
+            return b''
+        x = max(0, min(col, self.w - 1)) + 1
+        y = max(0, min(row, self.h - 1)) + 1
+        code = button + modifiers + (32 if action == 'move' else 0)
+        if self.vt100_mode_mouse_sgr:
+            return b'\x1b[<%d;%d;%d%c' % (code, x, y, b'm' if action == 'release' else b'M')
+
+        limit = self.LEGACY_MOUSE_LIMIT
+        if action == 'press' and max(x, y) > limit:
+            return b''
+        if action == 'release':
+            # This format does not tell which button was released
+            code = 3 + modifiers
+        return b'\x1b[M' + bytes([32 + code, 32 + min(x, limit), 32 + min(y, limit)])
 
     def _dump_line(self, chars: array.array, attrs: array.array) -> Line:
         # A saved row may be wider or narrower than the screen
