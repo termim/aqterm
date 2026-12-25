@@ -133,8 +133,9 @@ class TerminalWidget(QtWidgets.QWidget):
 
     def on_sessionClosed(self, status):
         self.session = None
-        if self._waiting:
-            logger.debug("Session closed, %d bytes are waiting", self._waiting_size)
+        # A session can close while a reply is sent to it, before the output is shown
+        if self._waiting or self._processing:
+            logger.debug("[FIX] Session closed, %d bytes are waiting", self._waiting_size)
             self._close_pending = True
         else:
             self._report_closed()

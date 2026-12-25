@@ -785,6 +785,14 @@ def test_last_output_is_shown_when_the_closed_session_is_reported(widget, sessio
     assert closed == ['$ exit\nlogout']
 
 
+def test_session_that_closes_during_a_reply(widget, session, closed, monkeypatch):
+    # The host asks for the cursor position, and the session ends while the reply is sent
+    monkeypatch.setattr(session, 'write', lambda data: session.sessionClosed.emit(None))
+    session.dataReceived.emit(b'last\x1b[6n')
+    wait_until_shown(widget)
+    assert closed == ['last']
+
+
 def test_closed_session_is_reported_after_the_last_output(widget, session, closed):
     session.dataReceived.emit(LARGE_OUTPUT[:100000] + b'\x1b[2J\x1b[Hend')
     session.sessionClosed.emit(None)
