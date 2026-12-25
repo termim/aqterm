@@ -794,6 +794,24 @@ def test_stop_after_the_session_closed(widget, session, closed, stop):
     assert 'line 19999' not in closed[0]
 
 
+def test_output_after_stop_is_complete(widget, session):
+    session.dataReceived.emit(LARGE_OUTPUT)
+    widget.stop()
+    show(widget, b'\x1b[2J\x1b[Hafter')
+    assert screen_text(widget) == 'after'
+    assert widget._waiting_size == 0
+
+
+def test_closed_session_is_reported_once_if_more_output_arrives(widget, session, closed):
+    session.dataReceived.emit(LARGE_OUTPUT[:50000])
+    session.sessionClosed.emit(None)
+    wait_until_shown(widget)
+    session.dataReceived.emit(b'more')
+    wait_until_shown(widget)
+    process_events()
+    assert len(closed) == 1
+
+
 def test_deleting_the_widget_with_waiting_output(window, session):
     # conftest.py fails the test if a timer raises
     widget = create_widget(window, session)
