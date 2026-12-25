@@ -566,6 +566,7 @@ def dump_line_cell_by_cell(term, chars, attrs):
     width = 0
     previous = None
     for char, attr in zip(chars, attrs):
+        attr &= ~constants.WRAPPED
         if attr != previous:
             if previous is not None:
                 line.append('')
@@ -739,6 +740,42 @@ def test_taking_the_history_empties_it(rows_term):
     assert rows_term.take_history() == []
 
 
+def test_whole_history_is_still_available_after_taking_it(rows_term):
+    rows_term.write(b'\x1b[S')
+    assert history_text(rows_term) == ['r0']
+    rows_term.write(b'\x1b[S')
+    assert [line_text(line) for line in rows_term.history()] == ['r0', 'r1']
+    # These lines now count as taken
+    assert rows_term.take_history() == []
+    assert [line_text(line) for line in rows_term.history()] == ['r0', 'r1']
+    rows_term.write(b'\x1b[S')
+    assert history_text(rows_term) == ['r2']
+
+
+def test_taking_the_history_at_the_limit():
+    term = Terminal(10, 2, history_lines=3)
+    term.write(b''.join(b'%d\r\n' % i for i in range(10)))
+    assert history_text(term) == ['6', '7', '8']
+    term.write(b'10\r\n11\r\n')
+    assert history_text(term) == ['9', '10']
+    assert [line_text(line) for line in term.history()] == ['8', '9', '10']
+
+
+def test_terminal_without_history():
+    term = Terminal(10, 2, history_lines=0)
+    term.write(b'\n' * 5)
+    assert term.take_history() == term.history() == []
+
+
+@pytest.mark.parametrize('sequence', [b'\x1bc', b'\x1b[!p', b'\x1b[?40h\x1b[?3h'])
+def test_taken_history_survives_a_reset(rows_term, sequence):
+    rows_term.write(b'\x1b[2S')
+    rows_term.take_history()
+    rows_term.write(sequence)
+    assert rows_term.take_history() == []
+    assert [line_text(line) for line in rows_term.history()] == ['r0', 'r1']
+
+
 def test_only_the_newest_lines_are_kept():
     term = Terminal(10, 2, history_lines=3)
     term.write(b''.join(b'%d\r\n' % i for i in range(10)))
@@ -783,3 +820,182 @@ def test_resizing_keeps_the_current_color(term):
     term.set_size(100, 30)
     term.write(b'x')
     assert cell_attr(term, 0, 0) == 6
+
+
+# Wrapped lines
+
+def is_marked(row):
+    return any(attr & constants.WRAPPED for attr in row[1])
+
+
+def marked_rows(term):
+    """Return the rows of the screen that continue on the next row."""
+    return [y for y in range(term.h) if is_marked(term.peek(y, 0, y + 1, term.w))]
+
+
+def marked_history(term):
+    return [is_marked(row) for row in term._history]
+
+
+@pytest.fixture
+def wrapped_term():
+    """A terminal with a line that fills rows 1 to 3 of its five rows, counted from 0."""
+    term = Terminal(5, 5)
+    term.write(b'a\r\nbbbbbccccc\x1b[31mddd\x1b[m')
+    assert marked_rows(term) == [1, 2]
+    return term
+
+
+@pytest.fixture
+def continued_term():
+    """A terminal whose last scrollback line continues on the first row."""
+    term = Terminal(5, 3)
+    term.write(b'aaaaabbb\r\nc\r\nd')
+    assert marked_history(term) == [True] and marked_rows(term) == []
+    return term
+
+
+@pytest.mark.parametrize('data, column', [
+    ('abcdef', 4), ('\u4e2d\u4e2d\u4e2d', 1), ('\u4e2d\u4e2da\u4e2d', 2),
+])
+def test_wrapping_marks_the_last_written_cell(feed, data, column):
+    term = Terminal(5, 3)
+    feed(term, data.encode())
+    marks = [bool(attr & constants.WRAPPED) for attr in term.screen[term.ATTRIBUTES]]
+    assert [i for i, mark in enumerate(marks) if mark] == [column]
+
+
+@pytest.mark.parametrize('data', [b'abcde', b'abcde\r\nf', b'\x1b[?7labcdef'])
+def test_rows_are_not_marked_without_automatic_wrapping(data):
+    term = Terminal(5, 3)
+    term.write(data)
+    assert marked_rows(term) == []
+
+
+def test_marks_move_when_the_screen_scrolls(wrapped_term):
+    wrapped_term.write(b'\x1b[S')
+    assert marked_rows(wrapped_term) == [0, 1]
+    wrapped_term.write(b'\x1b[S')
+    assert marked_rows(wrapped_term) == [0]
+    assert marked_history(wrapped_term) == [False, True]
+
+
+def test_wrapping_on_the_last_row_scrolls_the_mark():
+    term = Terminal(5, 2)
+    term.write(b'aaaaabbbbbccccc')
+    assert marked_rows(term) == [0]
+    assert marked_history(term) == [True]
+
+
+@pytest.mark.parametrize('sequence', [b'\x1b[2;5Hx', b'\x1b[2;5H\x1b[K', b'\x1b[2;1H\x1b[2K'])
+def test_changing_the_marked_cell_removes_the_mark(wrapped_term, sequence):
+    wrapped_term.write(sequence)
+    assert marked_rows(wrapped_term) == [2]
+
+
+def test_text_on_the_last_row_below_a_region_is_not_marked():
+    term = Terminal(5, 4)
+    term.write(b'\x1b[1;2r\x1b[4;1Habcdefg')
+    assert row_text(term, 3) == 'fgcde'
+    assert marked_rows(term) == []
+
+
+@pytest.mark.parametrize('sequence, expected', [
+    (b'\x1b[3;1H\x1b[K', []), (b'\x1b[3;1H\x1b[2K', []), (b'\x1b[3;3H\x1b[1K', [2]),
+    (b'\x1b[3;1H\x1b[X', [2]), (b'\x1b[3;1H\x1b[J', []), (b'\x1b[3;3H\x1b[J', [1]),
+    (b'\x1b[4;1H\x1b[K', [1]), (b'\x1b[4;2H\x1b[K', [1, 2]), (b'\x1b[3;2H\x1b[X', [1, 2]),
+    (b'\x1b[2J', []), (b'\x1b#8', []),
+])
+def test_erasing_the_start_of_a_row_unmarks_the_row_above(wrapped_term, sequence, expected):
+    wrapped_term.write(sequence)
+    assert marked_rows(wrapped_term) == expected
+
+
+def test_erasing_below_a_row_with_wide_characters_unmarks_it():
+    term = Terminal(5, 3)
+    term.write('\u4e2d\u4e2d\u4e2d\x1b[1;4H\x1b[J'.encode())
+    assert marked_rows(term) == []
+
+
+def test_replaced_progress_line_is_a_new_line():
+    term = Terminal(5, 4)
+    term.write(b'50% done\r\x1b[K100%')
+    assert [row_text(term, y) for y in range(2)] == ['50% d', '100%']
+    assert marked_rows(term) == []
+
+
+@pytest.mark.parametrize('sequence', [
+    b'\x1b[1;1H\x1b[K', b'\x1b[1;1H\x1b[X', b'\x1b[2;1H\x1b[1J', b'\x1b[2J', b'\x1b#8',
+    b'\x1bc', b'\x1b[?40h\x1b[?3h', b'\x1b[?47h\x1bc',
+    b'\x1b[1;1H\x1b[M', b'\x1b[1;1H\x1b[L', b'\x1b[T', b'\x1b[1;1H\x1bM',
+])
+def test_scrollback_does_not_continue_on_changed_rows(continued_term, sequence):
+    continued_term.write(sequence)
+    assert marked_history(continued_term) == [False]
+
+
+@pytest.mark.parametrize('sequence', [
+    b'\x1b[1;2H\x1b[K', b'\x1b[2;1H\x1b[K', b'\x1b[2;1H\x1b[M', b'\x1b[1;1Hx', b'\x1b[!p',
+    b'\x1b[?47h\x1b[2J\x1b[1;1H\x1b[M\x1b[L\x1b[T\x1bM\x1b[99S\x1b#8',
+])
+def test_scrollback_still_continues_after_other_changes(continued_term, sequence):
+    continued_term.write(sequence)
+    assert marked_history(continued_term) == [True]
+
+
+def test_scrolling_keeps_the_marks_of_saved_rows(continued_term):
+    continued_term.write(b'\x1b[S')
+    assert marked_history(continued_term) == [True, False]
+
+
+@pytest.mark.parametrize('sequence', [b'\x1b[4;1H\n', b'\x1b[S', b'\x1b[3;1H\x1b[M'])
+def test_scrolling_a_region_separates_it_from_the_rows_around_it(sequence):
+    # One line fills rows 0 to 4, and the region has rows 2 and 3
+    term = Terminal(5, 6)
+    term.write(b'x' * 25 + b'\x1b[3;4r' + sequence)
+    assert marked_rows(term) == [0]
+
+
+@pytest.mark.parametrize('sequence', [b'\x1b[T', b'\x1b[3;1H\x1bM', b'\x1b[3;1H\x1b[L'])
+def test_scrolling_a_region_down_separates_it_from_the_rows_around_it(sequence):
+    term = Terminal(5, 6)
+    term.write(b'x' * 25 + b'\x1b[3;4r' + sequence)
+    assert marked_rows(term) == [0]
+
+
+def test_rows_that_stay_together_in_a_region_keep_their_marks():
+    term = Terminal(5, 6)
+    term.write(b'x' * 25 + b'\x1b[2;4r\x1b[S')
+    assert marked_rows(term) == [1]
+
+
+def test_wrapping_in_a_region_keeps_the_new_mark():
+    term = Terminal(5, 5)
+    term.write(b'\x1b[2;3r\x1b[3;1Habcdefg')
+    assert [row_text(term, y) for y in range(4)] == ['', 'abcde', 'fg', '']
+    assert marked_rows(term) == [1]
+
+
+@pytest.mark.parametrize('sequence, saved', [
+    (b'\x1b[1;3r\x1b[3S', [True, True, False]), (b'\x1b[1;1r\n', [False]),
+])
+def test_region_at_the_top_that_scrolls_completely(sequence, saved):
+    term = Terminal(5, 6)
+    term.write(b'x' * 25 + sequence)
+    assert marked_history(term) == saved
+
+
+def test_wrapping_in_a_region_of_one_row_at_the_top():
+    term = Terminal(5, 3)
+    term.write(b'\x1b[1;1rabcdefg')
+    assert marked_history(term) == [True]
+    assert row_text(term, 0) == 'fg'
+
+
+def test_marks_are_not_visible():
+    term = Terminal(5, 2)
+    term.write(b'\x1b[31maaaaabbbbbcc')
+    red = (1, 0, constants.SGR49)
+    assert term.dump()[1] == [['', red, 'bbbbb'],
+                              ['', red, 'cc', '', (0, 0, constants.DEFAULTSGR), '   ']]
+    assert term.take_history() == [['', red, 'aaaaa']]

@@ -187,6 +187,8 @@ class Terminal(object):
         # Rows that left the top of the main screen, as returned by peek(). A reset must
         # not discard them.
         self._history = collections.deque(maxlen=history_lines)
+        # Number of these rows that take_history() has not returned yet
+        self._history_new = 0
         # Width of the cells left of a position in a row, as (y, x, width), or None if it
         # is not known. Any change of the cells must clear it.
         self._line_width = None
@@ -253,6 +255,7 @@ class Terminal(object):
         self.screen2 = (array.array('i', [ 0x20 ] * self.w * self.h),
                     array.array('i', [ constants.DEFAULTSGR ] * self.w * self.h))
         self._line_width = None
+        self._unmark_history()
         # Scroll parameters
         self.scroll_area_y0 = 0
         self.scroll_area_y1 = self.h
@@ -322,6 +325,39 @@ class Terminal(object):
     def clear(self, y0, x0, y1, x1):
         self.fill(y0, x0, y1, x1, 0x20, constants.DEFAULTSGR)
 
+    def erase(self, y0, x0, y1, x1):
+        """Clear cells for a program.
+
+        A line no longer continues on a row that lost its first cell.
+        """
+        self.clear(y0, x0, y1, x1)
+        if x0 == 0:
+            self._unmark_row(y0 - 1)
+        if y1 - y0 > 1:
+            self._unmark_row(y0)
+
+    # Marks of rows that continue on the next row
+    @staticmethod
+    def _remove_marks(attrs):
+        # The mark is the highest bit, so a marked cell has the highest value
+        while (attr := max(attrs, default=0)) >= constants.WRAPPED:
+            attrs[attrs.index(attr)] = attr ^ constants.WRAPPED
+
+    def _unmark_history(self):
+        """The first row of the main screen no longer continues the scrollback."""
+        if self._history:
+            self._remove_marks(self._history[-1][self.ATTRIBUTES])
+
+    def _unmark_row(self, y):
+        """Row y no longer continues on the next row. Row -1 is the last scrollback row."""
+        if y >= 0:
+            start = self.w * y
+            attrs = self.screen[self.ATTRIBUTES][start:start + self.w]
+            self._remove_marks(attrs)
+            self.screen[self.ATTRIBUTES][start:start + self.w] = attrs
+        elif not self.vt100_mode_alt_screen:
+            self._unmark_history()
+
     # Scrolling functions
     def scroll_area_up(self, y0, y1, n = 1):
         n = min(y1-y0, n)
@@ -329,18 +365,29 @@ class Terminal(object):
         self.clear(y1-n, 0, y1, self.w)
         self._scroll_area_up += n
 
-    def scroll_up(self, n = 1):
-        """Scroll the region up, and save the lines that leave the top of the main screen."""
+    def scroll_up(self, n = 1, wrapping = False):
+        """Scroll the region up, and save the lines that leave the top of the main screen.
+
+        Set wrapping if the last row of the region continues on the new row.
+        """
         y0, y1 = self.scroll_area_y0, self.scroll_area_y1
+        if y0 > 0:
+            self._unmark_row(y0 - 1)
+        if not wrapping:
+            # The row may have continued below the region. Do this before saving it.
+            self._unmark_row(y1 - 1)
         if y0 == 0 and not self.vt100_mode_alt_screen:
             for y in range(min(n, y1)):
                 self._history.append(self.peek(y, 0, y + 1, self.w))
+                self._history_new = min(self._history_new + 1, len(self._history))
         self.scroll_area_up(y0, y1, n)
 
     def scroll_area_down(self, y0, y1, n = 1):
         n = min(y1-y0, n)
         self.poke(y0 + n, 0, *self.peek(y0, 0, y1-n, self.w))
         self.clear(y0, 0, y0 + n, self.w)
+        self._unmark_row(y0 - 1)
+        self._unmark_row(y1 - 1)
         self._scroll_area_down += n
 
     def scroll_area_set(self, y0, y1):
@@ -453,6 +500,18 @@ class Terminal(object):
             return True
         return False
 
+    def _wrap(self):
+        """Continue the line on the next row, and mark this row."""
+        scrolls = self.cy == self.scroll_area_y1 - 1
+        # On the last row below a region, the text continues on the same row
+        if scrolls or self.cy < self.h - 1:
+            self.screen[self.ATTRIBUTES][self.w * self.cy + self.cx - 1] |= constants.WRAPPED
+        self.ctrl_CR()
+        if scrolls:
+            self.scroll_up(wrapping=True)
+        else:
+            self.cursor_down()
+
     def dumb_echo(self, char):
         # Check right bound
         width = self.cursor_line_width()
@@ -460,8 +519,7 @@ class Terminal(object):
         # Newline
         if width + char_width > self.w:
             if self.vt100_mode_autowrap:
-                self.ctrl_CR()
-                self.ctrl_LF()
+                self._wrap()
                 width = 0
             else:
                 # Overwrite the last character
@@ -564,6 +622,7 @@ class Terminal(object):
     def esc_DECALN(self):
         # Screen alignment display
         self.fill(0, 0, self.h, self.w, 0x45, 0x00fe0000)
+        self._unmark_row(-1)
 
     def esc_G0_0(self):
         self.vt100_charset_select(0, 0)
@@ -737,21 +796,21 @@ class Terminal(object):
         # Erase in display
         p = self.vt100_parse_params(p, ['0'], False)
         if p[0] == '0':
-            self.clear(self.cy, self.cx, self.h, self.w)
+            self.erase(self.cy, self.cx, self.h, self.w)
         elif p[0] == '1':
-            self.clear(0, 0, self.cy + 1, min(self.cx + 1, self.w))
+            self.erase(0, 0, self.cy + 1, min(self.cx + 1, self.w))
         elif p[0] == '2':
-            self.clear(0, 0, self.h, self.w)
+            self.erase(0, 0, self.h, self.w)
 
     def csi_EL(self, p):
         # Erase in line
         p = self.vt100_parse_params(p, ['0'], False)
         if p[0] == '0':
-            self.clear(self.cy, self.cx, self.cy + 1, self.w)
+            self.erase(self.cy, self.cx, self.cy + 1, self.w)
         elif p[0] == '1':
-            self.clear(self.cy, 0, self.cy + 1, min(self.cx + 1, self.w))
+            self.erase(self.cy, 0, self.cy + 1, min(self.cx + 1, self.w))
         elif p[0] == '2':
-            self.clear(self.cy, 0, self.cy + 1, self.w)
+            self.erase(self.cy, 0, self.cy + 1, self.w)
 
     def csi_IL(self, p):
         # Insert line
@@ -763,6 +822,8 @@ class Terminal(object):
         # Delete line
         p = self.vt100_parse_params(p, [1])
         if (self.cy >= self.scroll_area_y0 and self.cy < self.scroll_area_y1):
+            self._unmark_row(self.cy - 1)
+            self._unmark_row(self.scroll_area_y1 - 1)
             self.scroll_area_up(self.cy, self.scroll_area_y1, max(1, p[0]))
 
     def csi_DCH(self, p):
@@ -800,7 +861,7 @@ class Terminal(object):
         # Erase character
         p = self.vt100_parse_params(p, [1])
         n = min(self.w - self.cx, max(1, p[0]))
-        self.clear(self.cy, self.cx, self.cy + 1, self.cx + n)
+        self.erase(self.cy, self.cx, self.cy + 1, self.cx + n)
 
     def csi_CBT(self, p):
         # Cursor backward tabulation
@@ -1153,6 +1214,8 @@ class Terminal(object):
             # Wide characters need more columns, so the last ones may not fit
             widths = itertools.accumulate(map(self.utf8_charwidth, chars))
             text = text[:sum(width <= w for width in widths)]
+        attrs = attrs[:]
+        self._remove_marks(attrs)
         # Most lines have only one attribute, and counting it is faster than grouping
         if attrs.count(attrs[0]) == w:
             runs = [(attrs[0], w)]
@@ -1177,9 +1240,14 @@ class Terminal(object):
         Each line is returned once. Only the newest lines are kept until then, up to the
         history_lines argument of the constructor.
         """
-        lines = [self._dump_line(*row) for row in self._history]
-        self._history.clear()
-        return lines
+        start = len(self._history) - self._history_new
+        self._history_new = 0
+        return [self._dump_line(*row) for row in itertools.islice(self._history, start, None)]
+
+    def history(self) -> list[Line]:
+        """Return all lines that are kept, oldest first. They count as taken then."""
+        self._history_new = 0
+        return [self._dump_line(*row) for row in self._history]
 
     def dump(self) -> tuple[tuple[int, int, int, int], list[Line]]:
         cx, cy = min(self.cx, self.w - 1), self.cy

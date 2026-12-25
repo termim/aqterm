@@ -29,3 +29,7 @@ SGR39 = 0x10000000
 SGR49 = 0x20000000
 
 DEFAULTSGR = SGR39 | SGR49
+
+# Marks the last cell of a row that continues on the next row. It is not visible outside
+# the engine. It must be higher than all other bits.
+WRAPPED = 0x40000000
