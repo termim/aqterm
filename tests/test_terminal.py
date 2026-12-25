@@ -289,7 +289,11 @@ def test_double_click_selects_word_at_right_edge(widget, clipboard):
 
 @pytest.mark.parametrize('col', [5, 58, 70, 90])
 def test_double_click_on_wide_characters(widget, clipboard, col):
-    show(widget, ('\u4e2d' * (widget.column_count() // 2)).encode())
+    # The number of columns must not depend on the font. An odd number would leave an empty
+    # cell at the end.
+    resize(widget, 100 * widget._char_width + widget.scrollBar.width(), 600)
+    assert widget.column_count() == 100
+    show(widget, ('\u4e2d' * 50).encode())
     double_click(widget, *cell_center(widget, col, 0))
     assert '\u4e2d' in clipboard.content
 
@@ -1325,6 +1329,18 @@ def test_legacy_press_past_the_limit(legacy_widget, session, mouse):
     mouse.move((10, 0))
     mouse.release((10, 0))
     mouse.click((223, 0), RIGHT)
+    assert session.written == []
+    assert not legacy_widget._selection
+
+
+def test_legacy_press_past_the_limit_after_a_selection(legacy_widget, session, mouse):
+    show(legacy_widget, b'some text')
+    mouse.press((0, 0), modifiers=SHIFT)
+    mouse.move((3, 0), modifiers=SHIFT)
+    mouse.release((3, 0), modifiers=SHIFT)
+    assert legacy_widget._selection
+    mouse.press((223, 0))
+    mouse.move((5, 0))
     assert session.written == []
     assert not legacy_widget._selection
 

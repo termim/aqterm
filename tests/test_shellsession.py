@@ -559,8 +559,10 @@ def test_program_gets_mouse_clicks(start, modes, col, expected):
     program = [sys.executable, '-c', READ_MOUSE, modes, str(len(expected))]
     window = WidgetWindow(start(program).session)
     widget = window.widget
-    wait_until(lambda: 'ready' in window.text())
+    # The number of columns must not depend on the font
+    widget.resize(110 * widget._char_width, 600)
     assert widget.column_count() > 98
+    wait_until(lambda: 'ready' in window.text())
     pos = QtCore.QPointF((col + 0.5) * widget._char_width, 2.5 * widget._char_height)
     left, none = QtCore.Qt.MouseButton.LeftButton, QtCore.Qt.MouseButton.NoButton
     for event_type, buttons in [(QtCore.QEvent.Type.MouseButtonPress, left),
