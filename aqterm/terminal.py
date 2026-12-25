@@ -157,6 +157,7 @@ class TerminalWidget(QtWidgets.QWidget):
         foregroundColor = self.foregroundColor(foregroundIndex, attrs)
         backgroundColor = self.backgroundColor(backgroundIndex, attrs)
         font = self.font()
+        font.setLetterSpacing(QtGui.QFont.SpacingType.AbsoluteSpacing, self._letter_spacing)
         if attrs & constants.SGR7:
             foregroundColor, backgroundColor = backgroundColor, foregroundColor
         if attrs & constants.SGR4:
@@ -201,7 +202,7 @@ class TerminalWidget(QtWidgets.QWidget):
         self.update()
 
     def _calculate_size(self):
-        size = self._pixel2pos(self.width() - self.scrollBar.width(), self.height())
+        size = self._pixel2cell(self.width() - self.scrollBar.width(), self.height())
         # The engine rejects other sizes, and the host must use the same size
         limited = tuple(max(Terminal.MIN_SIZE, min(Terminal.MAX_SIZE, n)) for n in size)
         if limited != size:
@@ -243,7 +244,14 @@ class TerminalWidget(QtWidgets.QWidget):
     def _update_metrics(self):
         fm = self.fontMetrics()
         self._char_height = fm.height()
-        self._char_width = fm.maxWidth()
+        # maxWidth() can be larger than a cell in fonts with wide characters
+        self._char_width = max(1, fm.horizontalAdvance('M'))
+        # The real width of a character may be a fraction. mapToStyle() adds the
+        # difference to each character, so that text stays aligned with the cells.
+        exact_width = QtGui.QFontMetricsF(self.font()).horizontalAdvance('M')
+        self._letter_spacing = self._char_width - exact_width
+        logger.debug("Cell size is %dx%d pixels, letter spacing is %.3f pixels",
+                     self._char_width, self._char_height, self._letter_spacing)
 
     def _update_cursor_rect(self):
         cx, cy = self._pos2pixel(self._cursor_col, self._cursor_row)
@@ -267,7 +275,13 @@ class TerminalWidget(QtWidgets.QWidget):
             self._paint_selection(painter)
         painter.end()
 
+    def _pixel2cell(self, x, y):
+        """Return the column and row of the cell that contains a pixel."""
+        return x // self._char_width, y // self._char_height
+
+
     def _pixel2pos(self, x, y):
+        """Return the nearest edge between characters, for selecting by dragging."""
         col = int(round(x / self._char_width))
         row = int(round(y / self._char_height))
         return col, row
@@ -524,9 +538,9 @@ class TerminalWidget(QtWidgets.QWidget):
         # double clicks create a selection for the word under the cursor
         pos = event.pos()
         x, y = pos.x(), pos.y()
-        col, row = self._pixel2pos(x, y)
-        # Rounding can give a position past the end. A line with wide characters has
-        # fewer characters than columns.
+        col, row = self._pixel2cell(x, y)
+        # The unused space at the edges is past the last cell. A line with wide characters
+        # has fewer characters than columns.
         row = min(row, len(self._text) - 1)
         line = self._text[row]
         col = min(col, len(line) - 1)

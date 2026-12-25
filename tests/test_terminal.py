@@ -1,6 +1,7 @@
 import pytest
 from qtpy import QtCore, QtGui, QtWidgets
 
+from aqterm import constants
 from aqterm.terminal import TerminalWidget
 
 
@@ -186,8 +187,8 @@ def double_click(widget, x, y):
 
 
 def cell_center(widget, col, row):
-    # _pixel2pos() rounds, so stay in the first half of the cell
-    return (int((col + 0.25) * widget._char_width), int((row + 0.25) * widget._char_height))
+    return (col * widget._char_width + widget._char_width // 2,
+            row * widget._char_height + widget._char_height // 2)
 
 
 def drag(widget, start, end):
@@ -205,6 +206,20 @@ def test_double_click_selects_word(widget, clipboard):
     show(widget, b'one two_2 three')
     double_click(widget, *cell_center(widget, 5, 0))
     assert clipboard.content == 'two_2'
+
+
+@pytest.mark.parametrize('right', [False, True])
+@pytest.mark.parametrize('bottom', [False, True])
+@pytest.mark.parametrize('col, row, word', [
+    (0, 0, 'top_a'), (4, 0, 'top_a'), (6, 0, 'top_b'), (10, 0, 'top_b'),
+    (0, 1, 'low_a'), (4, 1, 'low_a'), (6, 1, 'low_b'), (10, 1, 'low_b'),
+])
+def test_double_click_in_cell_corners(widget, clipboard, col, row, word, right, bottom):
+    show(widget, b'top_a top_b\r\nlow_a low_b')
+    x = col * widget._char_width + (widget._char_width - 1 if right else 0)
+    y = row * widget._char_height + (widget._char_height - 1 if bottom else 0)
+    double_click(widget, x, y)
+    assert clipboard.content == word
 
 
 @pytest.mark.parametrize('x, y', [(799, 5), (799, 599), (5, 599), (783, 300)])
@@ -273,6 +288,34 @@ def test_host_and_engine_have_the_same_size(widget, session, size):
     assert session.sizes[-1] == (widget.column_count(), widget.row_count())
 
 
+def test_only_complete_rows_are_counted(widget, session):
+    for height in range(600, 601 + widget._char_height):
+        resize(widget, 800, height)
+        unused = height - widget.row_count() * widget._char_height
+        assert 0 <= unused < widget._char_height
+        assert session.sizes[-1] == engine_size(widget)
+
+
+def test_only_complete_columns_are_counted(widget, session):
+    for width in range(800, 801 + widget._char_width):
+        resize(widget, width, 600)
+        unused = width - 16 - widget.column_count() * widget._char_width
+        assert 0 <= unused < widget._char_width
+        assert session.sizes[-1] == engine_size(widget)
+
+
+def test_unused_space_shows_the_background(widget):
+    # Half a cell is left over on both sides
+    width = 50 * widget._char_width + widget._char_width // 2
+    height = 20 * widget._char_height + widget._char_height // 2
+    resize(widget, 16 + width, height)
+    show(widget, b'\x1b[41m' + b'x' * (50 * 20) + b'\x1b[0m')
+    image = widget.grab().toImage()
+    background = widget.backgroundColor().getRgb()
+    assert image.pixelColor(1, height - 1).getRgb() == background
+    assert image.pixelColor(width - 1, 1).getRgb() == background
+
+
 def test_limited_size_is_logged(widget, caplog):
     caplog.set_level('DEBUG', logger='aqterm.terminal')
     resize(widget, 5, 5)
@@ -286,11 +329,11 @@ def test_creating_the_widget_sends_no_size(window, session):
     widget.show()
     QtWidgets.QApplication.processEvents()
     assert session.sizes[-1] == engine_size(widget)
-    assert session.sizes[-1][1] == round(600 / widget._char_height)
+    assert session.sizes[-1][1] == 600 // widget._char_height
 
 
 def expected_columns(widget):
-    return round((widget.width() - 16) / widget._char_width)
+    return (widget.width() - 16) // widget._char_width
 
 
 def font_of_size(widget, size):
@@ -350,6 +393,73 @@ def test_cursor_follows_the_font(widget):
     widget.setFont(font_of_size(widget, 20))
     assert widget._cursor_rect.width() == widget._char_width > before
     assert widget._cursor_rect.height() == widget._char_height
+
+
+# Character width
+
+FONT_SIZES = [6, 9, 12, 16, 20, 32]
+
+
+def has_character(font, char):
+    # QFontMetrics.inFont() also counts fallback fonts. PySide6 gives wrong answers for
+    # strings, so use ord().
+    return QtGui.QRawFont.fromFont(font).supportsCharacter(ord(char))
+
+
+@pytest.mark.parametrize('attrs', [0, constants.SGR1, constants.SGR4])
+@pytest.mark.parametrize('size', FONT_SIZES)
+def test_characters_are_one_cell_wide(widget, size, attrs):
+    widget.setFont(font_of_size(widget, size))
+    _, _, font = widget.mapToStyle(7, 0, constants.DEFAULTSGR | attrs)
+    metrics = QtGui.QFontMetricsF(font)
+    texts = ['The quick brown fox ' * 10]
+    texts += [char * 200 for char in '\u2502\u2500' if has_character(font, char)]
+    for text in texts:
+        expected = len(text) * widget._char_width
+        assert metrics.horizontalAdvance(text) == pytest.approx(expected, abs=0.01)
+
+
+def test_letter_spacing_does_not_change_the_widget_font(widget):
+    widget.setFont(font_of_size(widget, 12))
+    widget.mapToStyle(7, 0)
+    assert widget.font().letterSpacing() == 0
+
+
+def strongest_pixel(widget, image, col, row):
+    """Return the offset in the cell of the pixel that differs most from the background."""
+    background = widget.backgroundColor().getRgb()
+    y = row * widget._char_height + widget._char_height // 2
+    differences = []
+    for x in range(widget._char_width):
+        color = image.pixelColor(col * widget._char_width + x, y).getRgb()
+        differences.append(sum(abs(a - b) for a, b in zip(color, background)))
+    assert max(differences) > 0, 'nothing is painted in column %d, row %d' % (col, row)
+    return differences.index(max(differences))
+
+
+@pytest.mark.parametrize('size', FONT_SIZES)
+def test_painted_separators_line_up(widget, size):
+    widget.setFont(font_of_size(widget, size))
+    if not has_character(widget.font(), '\u2502'):
+        pytest.skip('the font has no box-drawing characters')
+    resize(widget, 16 + 100 * widget._char_width, 10 * widget._char_height)
+    # The separators keep the default color, because LCD antialiasing moves the strongest
+    # pixel in colored text. The cursor ends up in another row.
+    one_color = 'abc\u2502' * 24
+    many_colors = '\x1b[31mabc\x1b[39m\u2502' * 24
+    show(widget, ('\x1b[2;1H%s\x1b[4;1H%s\x1b[8;1H' % (one_color, many_colors)).encode())
+    image = widget.grab().toImage()
+    offsets = {strongest_pixel(widget, image, col, row)
+               for row in (1, 3) for col in range(3, 96, 4)}
+    assert len(offsets) == 1
+
+
+@pytest.mark.parametrize('zoom', ['zoom_in', 'zoom_out'])
+def test_cursor_follows_zoom(widget, zoom):
+    show(widget, b'hello')
+    getattr(widget, zoom)()
+    assert widget._cursor_rect == QtCore.QRect(5 * widget._char_width, 0,
+                                               widget._char_width, widget._char_height)
 
 
 # Tab key
