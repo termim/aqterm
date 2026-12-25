@@ -545,3 +545,145 @@ def test_wide_characters_at_the_right_edge(feed, data, rows):
     term = Terminal(5, 3)
     feed(term, data.encode())
     assert [row_text(term, y) for y in range(2)] == rows
+
+
+# History
+
+def line_text(line):
+    return ''.join(item for item in line if isinstance(item, str)).rstrip()
+
+
+def history_text(term):
+    return [line_text(line) for line in term.take_history()]
+
+
+@pytest.fixture
+def rows_term():
+    """A terminal with the text "r0" to "r4" in its five rows."""
+    term = Terminal(10, 5)
+    term.write(b'r0\r\nr1\r\nr2\r\nr3\r\nr4')
+    return term
+
+
+SCROLL_ONE_LINE = [b'\n', b'\x1bD', b'\x1bE', b'\x1b[10Gxy', b'\x1b[S']
+
+
+@pytest.mark.parametrize('sequence', SCROLL_ONE_LINE)
+def test_line_leaving_the_top_is_saved(rows_term, feed, sequence):
+    feed(rows_term, b'\x1b[5;1H' + sequence)
+    assert history_text(rows_term) == ['r0']
+
+
+@pytest.mark.parametrize('sequence', SCROLL_ONE_LINE)
+def test_line_leaving_a_region_at_the_top_is_saved(rows_term, sequence):
+    rows_term.write(b'\x1b[1;3r\x1b[3;1H' + sequence)
+    assert history_text(rows_term) == ['r0']
+
+
+@pytest.mark.parametrize('sequence', SCROLL_ONE_LINE)
+def test_line_leaving_a_lower_region_is_not_saved(rows_term, sequence):
+    rows_term.write(b'\x1b[2;4r\x1b[4;1H' + sequence)
+    assert row_text(rows_term, 1) == 'r2'
+    assert history_text(rows_term) == []
+
+
+@pytest.mark.parametrize('sequence, expected', [
+    (b'\x1b[2S', ['r0', 'r1']),
+    (b'\x1b[99S', ['r0', 'r1', 'r2', 'r3', 'r4']),
+    (b'\x1b[1;3r\x1b[99S', ['r0', 'r1', 'r2']),
+])
+def test_scroll_up_saves_at_most_the_region(rows_term, sequence, expected):
+    rows_term.write(sequence)
+    assert history_text(rows_term) == expected
+
+
+@pytest.mark.parametrize('sequence', [
+    b'\x1b[1;1H\x1b[2M', b'\x1b[3;1H\x1b[M',            # DL
+    b'\x1b[2T', b'\x1b[1;1H\x1bM', b'\x1b[1;1H\x1b[2L',  # SD, RI, IL
+    b'\x1b[2J', b'\x1b[1;1H\x1b[J',                      # ED
+])
+def test_other_changes_save_nothing(rows_term, sequence):
+    rows_term.write(sequence)
+    assert history_text(rows_term) == []
+
+
+def test_resizing_saves_nothing(rows_term):
+    rows_term.set_size(8, 3)
+    assert history_text(rows_term) == []
+
+
+@pytest.mark.parametrize('region', [b'', b'\x1b[1;3r', b'\x1b[2;4r'])
+@pytest.mark.parametrize('sequence', SCROLL_ONE_LINE + [b'\x1b[99S', b'\x1b[M', b'\x1b[2J'])
+def test_alternate_screen_saves_nothing(rows_term, region, sequence):
+    bottom = {b'': b'5', b'\x1b[1;3r': b'3', b'\x1b[2;4r': b'4'}[region]
+    rows_term.write(b'\x1b[?47h' + region + b'\x1b[' + bottom + b';1H' + sequence)
+    assert history_text(rows_term) == []
+
+
+@pytest.mark.parametrize('reset', [b'\x1b[!p', b'\x1b[!p\x1b[?47h'])
+def test_soft_reset_keeps_the_alternate_screen(rows_term, reset):
+    rows_term.write(b'\x1b[?47h' + reset + b'\x1b[5;1H\n\n')
+    assert history_text(rows_term) == []
+    rows_term.write(b'\x1b[?47l')
+    assert row_text(rows_term, 0) == 'r0'
+    rows_term.write(b'\x1b[5;1H\n')
+    assert history_text(rows_term) == ['r0']
+
+
+def test_hard_reset_leaves_the_alternate_screen(rows_term):
+    rows_term.write(b'\x1b[?47h\x1bcnew\x1b[5;1H\n')
+    assert history_text(rows_term) == ['new']
+
+
+@pytest.mark.parametrize('size', [1, 7, 64, 1024, 100000])
+def test_history_does_not_depend_on_the_chunk_size(size):
+    data = b''.join(b'\x1b[3%dmline %d\x1b[m \xe4\xb8\xad\r\n' % (i % 8, i) for i in range(300))
+    whole = Terminal(20, 5)
+    whole.write(data)
+    term, history = Terminal(20, 5), []
+    for start in range(0, len(data), size):
+        term.write(data[start:start + size])
+        history += term.take_history()
+    assert history == whole.take_history()
+    assert [line_text(line) for line in history] == ['line %d \u4e2d' % i for i in range(296)]
+
+
+def test_history_has_the_same_format_as_the_screen(rows_term):
+    rows_term.write(b'\x1b[1;4H\x1b[1;31mred\x1b[m\x1b[2;1H' + '\u4e2d'.encode() * 5)
+    rows_term.write(b'\x1b[2;1H' + '\u4e2dabcdefgh'.encode())
+    screen = rows_term.dump()[1]
+    rows_term.write(b'\x1b[3S')
+    assert rows_term.take_history() == screen[:3]
+
+
+def test_taking_the_history_empties_it(rows_term):
+    rows_term.write(b'\x1b[S')
+    assert history_text(rows_term) == ['r0']
+    assert rows_term.take_history() == []
+
+
+def test_only_the_newest_lines_are_kept():
+    term = Terminal(10, 2, history_lines=3)
+    term.write(b''.join(b'%d\r\n' % i for i in range(10)))
+    assert history_text(term) == ['6', '7', '8']
+
+
+def test_default_history_limit():
+    term = Terminal(10, 2)
+    term.write(b'\n' * 1500)
+    assert len(term.take_history()) == 1000
+
+
+@pytest.mark.parametrize('sequence', [b'\x1bc', b'\x1b[?40h\x1b[?3h', b'\x1b[?40h\x1b[?3l'])
+def test_history_survives_a_reset(rows_term, feed, sequence):
+    feed(rows_term, b'\x1b[5;1H\n' + sequence)
+    history = rows_term.take_history()
+    assert [''.join(i for i in line if isinstance(i, str)) for line in history] == ['r0'.ljust(10)]
+
+
+@pytest.mark.parametrize('columns', [4, 30])
+def test_history_keeps_its_width_after_resizing(rows_term, columns):
+    rows_term.write(b'\x1b[5;1H\n')
+    rows_term.set_size(columns, 5)
+    history = rows_term.take_history()
+    assert [''.join(i for i in line if isinstance(i, str)) for line in history] == ['r0'.ljust(10)]

@@ -9,11 +9,15 @@
 # http://shallowsky.com/blog/2011/Jan/18/
 
 import array
+import collections
 import logging
 
 from . import constants
 
 logger = logging.getLogger(__name__)
+
+# A screen line: text alternates with (foreground, background, flags) tuples
+Line = list[str | tuple[int, int, int]]
 
 class Terminal(object):
     CHARACTERS = 0
@@ -32,7 +36,7 @@ class Terminal(object):
     CSI_PRIVATE_PREFIXES = ('<', '=', '?')
     CSI_PRIVATE_FUNCTIONS = ('h', 'l', 'n', 'c')
 
-    def __init__(self, w, h):
+    def __init__(self, w, h, history_lines=1000):
         self.w = w
         self.h = h
         self.vt100_charset_graph = [
@@ -175,6 +179,9 @@ class Terminal(object):
         self.utf8_char = 0
         # Replies for the host. A reset must not discard replies that are waiting.
         self.vt100_out = ""
+        # Rows that left the top of the main screen, as returned by peek(). A reset must
+        # not discard them.
+        self._history = collections.deque(maxlen=history_lines)
         # Width of the cells left of a position in a row, as (y, x, width), or None if it
         # is not known. Any change of the cells must clear it.
         self._line_width = None
@@ -198,6 +205,8 @@ class Terminal(object):
         self.vt100_parse_state = ""
         self.vt100_parse_func = ""
         self.vt100_parse_param = ""
+        # A soft reset keeps the current screen, so it must not change this mode
+        self.vt100_mode_alt_screen = False
         # Invoke other resets
         self.reset_screen()
         self.reset_soft()
@@ -222,7 +231,6 @@ class Terminal(object):
         self.vt100_mode_origin = False
         self.vt100_mode_autowrap = True
         self.vt100_mode_cursor = True
-        self.vt100_mode_alt_screen = False
         self.vt100_mode_backspace = False
         # Init SCP state
         self.vt100_saved_cx = 0
@@ -314,6 +322,14 @@ class Terminal(object):
         self.poke(y0, 0, *self.peek(y0 + n, 0, y1, self.w))
         self.clear(y1-n, 0, y1, self.w)
         self._scroll_area_up += n
+
+    def scroll_up(self, n = 1):
+        """Scroll the region up, and save the lines that leave the top of the main screen."""
+        y0, y1 = self.scroll_area_y0, self.scroll_area_y1
+        if y0 == 0 and not self.vt100_mode_alt_screen:
+            for y in range(min(n, y1)):
+                self._history.append(self.peek(y, 0, y + 1, self.w))
+        self.scroll_area_up(y0, y1, n)
 
     def scroll_area_down(self, y0, y1, n = 1):
         n = min(y1-y0, n)
@@ -411,7 +427,7 @@ class Terminal(object):
         if self.vt100_mode_lfnewline:
             self.ctrl_CR()
         if self.cy == self.scroll_area_y1 - 1:
-            self.scroll_area_up(self.scroll_area_y0, self.scroll_area_y1)
+            self.scroll_up()
         else:
             self.cursor_down()
 
@@ -751,7 +767,7 @@ class Terminal(object):
     def csi_SU(self, p):
         # Scroll up
         p = self.vt100_parse_params(p, [1])
-        self.scroll_area_up(self.scroll_area_y0, self.scroll_area_y1, max(1, p[0]))
+        self.scroll_up(max(1, p[0]))
 
     def csi_SD(self, p):
         # Scroll down
@@ -1123,47 +1139,55 @@ class Terminal(object):
                     o += chr(10)
         return self.utf8_encode(o)
 
-    def dump(self) -> tuple[tuple[int, int, int, int], list[list[str | tuple[int, int, int]]]]:
-        screen: list[list[str | tuple[int, int, int]]] = []
-        cx, cy = min(self.cx, self.w - 1), self.cy
-        for y in range(0, self.h):
-            wx = 0
-            attr_ = -1
-            line: list[str | tuple[int, int, int]] = [""]
-            for x in range(0, self.w):
-                char = self.screen[self.CHARACTERS][y * self.w + x]
-                attr = self.screen[self.ATTRIBUTES][y * self.w + x]
-                # Cursor
-                #if cy == y and cx == x and self.vt100_mode_cursor:
-                #    attr = attr & 0xfff0 | 0x000c
-                # Attributes
-                if attr != attr_:
-                    if attr_ != -1:
-                        line.append("")
-                    bg = attr & 0x000000ff
-                    fg = (attr & 0x0000ff00) >> 8
-                    flags = (attr & 0xffff0000)
-                    # Inverse
-                    #inv = attr & constants.SGR7
-                    #inv2 = self.vt100_mode_inverse
-                    #if (inv and not inv2) or (inv2 and not inv):
-                    #    fg, bg = bg, fg
-                    # Concealed
-                    #if attr & 0x0400:
-                    #    fg = 0xc
-                    # Underline
-                    #if attr & 0x0100:
-                    #    ul = True
-                    #else:
-                    #    ul = False
-                    line.append((fg, bg, flags))
+    def _dump_line(self, chars: array.array, attrs: array.array) -> Line:
+        # A saved row may be wider or narrower than the screen
+        w = len(chars)
+        wx = 0
+        attr_ = -1
+        line: Line = [""]
+        for char, attr in zip(chars, attrs):
+            # Attributes
+            if attr != attr_:
+                if attr_ != -1:
                     line.append("")
-                    attr_ = attr
-                wx += self.utf8_charwidth(char)
-                if wx <= self.w:
-                    # The last item is always text; tuples are followed by one
-                    line[-1] += chr(char)  # type: ignore[operator]
-            screen.append(line)
+                bg = attr & 0x000000ff
+                fg = (attr & 0x0000ff00) >> 8
+                flags = (attr & 0xffff0000)
+                # Inverse
+                #inv = attr & constants.SGR7
+                #inv2 = self.vt100_mode_inverse
+                #if (inv and not inv2) or (inv2 and not inv):
+                #    fg, bg = bg, fg
+                # Concealed
+                #if attr & 0x0400:
+                #    fg = 0xc
+                # Underline
+                #if attr & 0x0100:
+                #    ul = True
+                #else:
+                #    ul = False
+                line.append((fg, bg, flags))
+                line.append("")
+                attr_ = attr
+            wx += self.utf8_charwidth(char)
+            if wx <= w:
+                # The last item is always text; tuples are followed by one
+                line[-1] += chr(char)  # type: ignore[operator]
+        return line
+
+    def take_history(self) -> list[Line]:
+        """Return the lines that left the top of the main screen, oldest first.
+
+        Each line is returned once. Only the newest lines are kept until then, up to the
+        history_lines argument of the constructor.
+        """
+        lines = [self._dump_line(*row) for row in self._history]
+        self._history.clear()
+        return lines
+
+    def dump(self) -> tuple[tuple[int, int, int, int], list[Line]]:
+        cx, cy = min(self.cx, self.w - 1), self.cy
+        screen = [self._dump_line(*self.peek(y, 0, y + 1, self.w)) for y in range(self.h)]
 
         # Scroll values
         su, sd = self._scroll_area_up, self._scroll_area_down

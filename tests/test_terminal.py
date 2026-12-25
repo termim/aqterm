@@ -502,3 +502,72 @@ def test_debug_output_does_not_contain_text(widget, clipboard, monkeypatch, capl
     assert '6 characters' in caplog.text
     assert 'secret' not in caplog.text
     assert capsys.readouterr().out == ''
+
+
+# History
+
+def numbered_lines(start, stop):
+    return b''.join(b'line %d\r\n' % i for i in range(start, stop))
+
+
+def line_numbers(lines):
+    """Return the numbers of the "line N" lines, without empty lines."""
+    texts = [''.join(item for item in line if isinstance(item, str)) for line in lines]
+    return [int(text.split()[1]) for text in texts if text.strip()]
+
+
+@pytest.mark.parametrize('size', [64, 1024, 4096, 32768])
+def test_no_lines_are_lost(widget, session, size):
+    data = numbered_lines(0, 1500)
+    for start in range(0, len(data), size):
+        session.dataReceived.emit(data[start:start + size])
+    # The cursor is on an empty last row
+    left_screen = 1500 - (widget.row_count() - 1)
+    history = line_numbers(widget._screen_history)
+    assert history == list(range(left_screen - 1000, left_screen))
+    assert line_numbers(widget._screen) == list(range(left_screen, 1500))
+
+
+@pytest.mark.parametrize('data', [
+    b'\x1b[?47h' + numbered_lines(0, 200),
+    b'\x1b[1;1H\x1b[5M',
+], ids=['alternate screen', 'deleted lines'])
+def test_other_scrolling_adds_no_history(widget, session, data):
+    session.dataReceived.emit(numbered_lines(0, 5))
+    session.dataReceived.emit(data)
+    assert widget._screen_history == []
+    assert widget.scrollBar.maximum() == 0
+
+
+def test_scroll_bar_covers_the_history(widget, session):
+    session.dataReceived.emit(numbered_lines(0, 200))
+    assert widget.scrollBar.maximum() == len(widget._screen_history) > 0
+    assert widget.scrollBar.value() == widget.scrollBar.maximum()
+    widget.scrollBar.setValue(0)
+    widget.grab()
+    assert widget.text().splitlines()[0].rstrip() == 'line 0'
+
+
+@pytest.mark.parametrize('data', [b'text', b'\x1b[?47h' + numbered_lines(0, 200)],
+                         ids=['text', 'alternate screen'])
+def test_view_stays_when_no_lines_are_saved(widget, session, data):
+    session.dataReceived.emit(numbered_lines(0, 200))
+    widget.scrollBar.setValue(5)
+    session.dataReceived.emit(data)
+    assert widget.scrollBar.value() == 5
+
+
+def test_view_moves_to_the_newest_line(widget, session):
+    session.dataReceived.emit(numbered_lines(0, 200))
+    widget.scrollBar.setValue(5)
+    session.dataReceived.emit(b'\r\n')
+    assert widget.scrollBar.value() == widget.scrollBar.maximum()
+
+
+def test_dropped_history_is_logged_without_text(widget, session, caplog):
+    with caplog.at_level('DEBUG'):
+        session.dataReceived.emit(numbered_lines(0, 900))
+        assert 'history' not in caplog.text
+        session.dataReceived.emit(numbered_lines(900, 1500))
+    assert 'Added 600 lines to the history, dropped' in caplog.text
+    assert 'line 9' not in caplog.text

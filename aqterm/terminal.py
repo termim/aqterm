@@ -104,7 +104,8 @@ class TerminalWidget(QtWidgets.QWidget):
         # have its real size.
         self._calculate_size()
 
-        self.terminal = Terminal(self._columns, self._rows)
+        self.terminal = Terminal(self._columns, self._rows,
+                                 history_lines=self._history_lines)
 
 
     def on_sessionClosed(self, status):
@@ -119,11 +120,11 @@ class TerminalWidget(QtWidgets.QWidget):
         if reply:
             logger.debug("Sending terminal reply: %d bytes", len(reply))
             self._write(reply)
-        dump = self.terminal.dump()
-        (self._cursor_col, self._cursor_row, scroll_up, scroll_down), screen = dump
-        if scroll_up:
-            self.store_history(scroll_up, self._screen)
-        self._screen = screen
+        lines = self.terminal.take_history()
+        # Storing lines moves the view to the newest line, so skip it if there are none
+        if lines:
+            self.store_history(lines)
+        (self._cursor_col, self._cursor_row, _, _), self._screen = self.terminal.dump()
         self._update_cursor_rect()
         QtWidgets.QApplication.processEvents()
         self.update()
@@ -229,12 +230,14 @@ class TerminalWidget(QtWidgets.QWidget):
     def closeEvent(self, event):
         self.stop()
 
-    def store_history(self, lines, screen):
-        self._screen_history.extend(screen[:lines])
+    def store_history(self, lines):
+        self._screen_history.extend(lines)
         self._history_index = len(self._screen_history)
 
         if self._history_index > self._history_lines:
             index = self._history_index - self._history_lines
+            logger.debug("Added %d lines to the history, dropped %d old lines",
+                         len(lines), index)
             self._screen_history = self._screen_history[index:]
             self._history_index = len(self._screen_history)
 
