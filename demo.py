@@ -121,16 +121,19 @@ class TabbedTerminal(QtWidgets.QTabWidget):
         term = TerminalWidget(session, parent = self)
         if self.color_schema:
             term.setColorScheme(self.color_schema)
-        idx = self.addTab(term, "Terminal")
-        term.sessionClosed.connect(functools.partial(self.on_sessionClosed, idx))
+        self.addTab(term, "Terminal")
+        # Do not remember the tab index: it changes when other tabs are closed or moved
+        term.sessionClosed.connect(functools.partial(self.on_sessionClosed, term))
         self.setCurrentWidget(term)
         term.setFocus()
 
 
-    def on_sessionClosed(self, idx):
+    def on_sessionClosed(self, term):
         """
         Terminal session closed
         """
+        idx = self.indexOf(term)
+        logger.debug("[FIX] Session closed, removing tab %d of %d", idx, self.count())
         self.removeTab(idx)
 
 
