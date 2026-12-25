@@ -46,9 +46,11 @@ class Terminal(object):
     CSI_PRIVATE_PREFIXES = ('<', '=', '?')
     CSI_PRIVATE_FUNCTIONS = ('h', 'l', 'n', 'c')
 
-    def __init__(self, w, h, history_lines=1000):
+    def __init__(self, w, h, history_lines=1000, keep_text_on_resize=True):
         self.w = w
         self.h = h
+        # If this is off, set_size() clears the screens. It can be changed at any time.
+        self.keep_text_on_resize = keep_text_on_resize
         self.vt100_charset_graph = [
             0x25ca, 0x2026, 0x2022, 0x3f,
             0xb6, 0x3f, 0xb0, 0xb1,
@@ -1350,16 +1352,23 @@ class Terminal(object):
 
     # External interface
     def set_size(self, w: int, h: int) -> bool:
-        """Change the size and keep the text. Return False if the size is not supported.
+        """Change the size. Return False if the size is not supported.
 
-        After a changed size, take_history() returns all lines again, because their number
-        can be different. Replace all older lines with them, or use history().
+        With keep_text_on_resize, all lines are wrapped again. After a changed size,
+        take_history() then returns all lines again, because their number can be different.
+        Replace all older lines with them, or use history().
+
+        Without it, a changed size clears the screens and does not change the scrollback.
         """
         if not (self.MIN_SIZE <= w <= self.MAX_SIZE and self.MIN_SIZE <= h <= self.MAX_SIZE):
             return False
         if (w, h) != (self.w, self.h):
             old_size = (self.w, self.h)
-            self._resize_screens(w, h)
+            if self.keep_text_on_resize:
+                self._resize_screens(w, h)
+            else:
+                self.w, self.h = w, h
+                self.reset_screen()
             logger.debug("Resized the terminal from %dx%d to %dx%d, %d lines are in the scrollback",
                          *old_size, w, h, len(self._history))
         return True

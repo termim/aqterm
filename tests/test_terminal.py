@@ -20,8 +20,8 @@ def window(qapp):
     window.deleteLater()
 
 
-def create_widget(window, session):
-    widget = TerminalWidget(session, parent=window)
+def create_widget(window, session, **options):
+    widget = TerminalWidget(session, parent=window, **options)
     widget.resize(800, 600)
     widget.show()
     QtWidgets.QApplication.processEvents()
@@ -871,6 +871,46 @@ def test_text_is_kept_after_the_session_closed(widget, session):
     resize(widget, 500, 400)
     assert all_text(widget) == ['last output']
     assert_view_at_the_end(widget)
+
+
+def test_text_is_kept_by_default(widget):
+    assert widget.keep_text_on_resize is True
+
+
+@pytest.fixture
+def clearing_widget(window, session):
+    return create_widget(window, session, keep_text_on_resize=False)
+
+
+def test_resizing_without_keeping_the_text(clearing_widget):
+    widget = clearing_widget
+    show(widget, numbered_lines(0, 200) + b'>')
+    history = widget._screen_history[:]
+    assert history
+    widget.scrollBar.setValue(5)
+    widget._selection = [(0, 0, 4, 1)]
+    resize(widget, 400, 300)
+    # The scrollback, the view, and the selection stay
+    assert widget._screen_history == history
+    assert widget.scrollBar.value() == 5
+    assert widget._selection
+    show(widget, b'new')
+    assert screen_text(widget) == 'new'
+    assert widget._screen_history == history
+
+
+def test_keeping_the_text_can_be_changed_while_running(clearing_widget):
+    widget = clearing_widget
+    show(widget, numbered_lines(0, 100) + b'>')
+    text = all_text(widget)
+    widget.keep_text_on_resize = True
+    resize(widget, 500, 300)
+    assert all_text(widget) == text
+    assert_view_at_the_end(widget)
+    widget.keep_text_on_resize = False
+    resize(widget, 600, 400)
+    show(widget, b'new')
+    assert screen_text(widget) == 'new'
 
 
 # Closing with waiting output

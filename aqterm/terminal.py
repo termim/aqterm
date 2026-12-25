@@ -73,7 +73,7 @@ class TerminalWidget(QtWidgets.QWidget):
     PAUSE_SIZE = 32 * 1024
     RESUME_SIZE = 8 * 1024
 
-    def __init__(self, session, scheme = None, parent=None):
+    def __init__(self, session, scheme = None, parent=None, keep_text_on_resize=True):
         QtWidgets.QWidget.__init__(self, parent)
 
         self.parent().setTabOrder(self, self)
@@ -136,7 +136,18 @@ class TerminalWidget(QtWidgets.QWidget):
         self._calculate_size()
 
         self.terminal = Terminal(self._columns, self._rows,
-                                 history_lines=self._history_lines)
+                                 history_lines=self._history_lines,
+                                 keep_text_on_resize=keep_text_on_resize)
+
+
+    @property
+    def keep_text_on_resize(self):
+        """Wrap the text again when the size changes, instead of clearing the screen."""
+        return self.terminal.keep_text_on_resize
+
+    @keep_text_on_resize.setter
+    def keep_text_on_resize(self, keep):
+        self.terminal.keep_text_on_resize = keep
 
 
     def on_sessionClosed(self, status):
@@ -398,6 +409,12 @@ class TerminalWidget(QtWidgets.QWidget):
     def _update_size(self):
         self.updateGeometry()
         if (self._columns, self._rows) == (self.terminal.w, self.terminal.h):
+            return
+        if not self.keep_text_on_resize:
+            # Get the last output before the engine clears the screen
+            if self._refresh_timer.isActive():
+                self._refresh_screen()
+            self.terminal.set_size(self._columns, self._rows)
             return
         self.terminal.set_size(self._columns, self._rows)
         # The engine has wrapped all lines again, so their number can be different

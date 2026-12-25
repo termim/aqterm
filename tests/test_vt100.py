@@ -1303,6 +1303,57 @@ def test_resize_is_logged_once_without_text(rows_term, caplog):
         'Resized the terminal from 10x5 to 8x3, 2 lines are in the scrollback']
 
 
+@pytest.fixture
+def clearing_term():
+    """A terminal that does not keep its text, with a scrollback line of 7 characters."""
+    term = Terminal(5, 2, keep_text_on_resize=False)
+    term.write(b'abcdefg\r\n>')
+    assert text_rows(term) == (['abcde'], ['fg', '>'])
+    return term
+
+
+@pytest.mark.parametrize('size', [(3, 2), (10, 4), (5, 3)])
+def test_resizing_without_keeping_the_text(clearing_term, size):
+    clearing_term.take_history()
+    clearing_term.set_size(*size)
+    assert_buffer_sizes(clearing_term)
+    assert (clearing_term.cy, clearing_term.cx) == (0, 0)
+    # The scrollback is not changed, so its lines are not new
+    assert text_rows(clearing_term) == (['abcde'], [''] * size[1])
+    assert clearing_term.take_history() == []
+
+
+def test_same_size_without_keeping_the_text_changes_nothing(clearing_term):
+    clearing_term.set_size(5, 2)
+    assert text_rows(clearing_term) == (['abcde'], ['fg', '>'])
+
+
+def test_resizing_the_alternate_screen_without_keeping_the_text(clearing_term):
+    clearing_term.write(b'\x1b7\x1b[?47htext')
+    clearing_term.set_size(4, 3)
+    assert text_rows(clearing_term) == (['abcde'], ['', '', ''])
+    clearing_term.write(b'\x1b[?47l\x1b8x')
+    assert_buffer_sizes(clearing_term)
+    assert text_rows(clearing_term) == (['abcde'], ['', ' x', ''])
+
+
+def test_keeping_the_text_can_be_turned_on_later():
+    term = Terminal(5, 2, keep_text_on_resize=False)
+    term.write(b'aaaaabbbbbccc\r\n1\r\n>')
+    term.keep_text_on_resize = True
+    term.set_size(15, 2)
+    assert text_rows(term) == (['aaaaabbbbbccc'], ['1', '>'])
+
+
+def test_turning_it_on_after_the_scrollback_got_another_width(clearing_term):
+    clearing_term.set_size(8, 2)
+    clearing_term.write(b'1234567890\r\n>')
+    clearing_term.keep_text_on_resize = True
+    clearing_term.set_size(12, 3)
+    assert_buffer_sizes(clearing_term)
+    assert text_rows(clearing_term) == ([], ['abcde', '1234567890', '>'])
+
+
 def random_line(rng):
     """Return a line that does not end with a blank cell."""
     line = ''
