@@ -1769,6 +1769,20 @@ def test_legacy_drag_past_the_limit(legacy_widget, session, mouse):
     assert columns == [220, 221, 222, 223, 223]
 
 
+@pytest.mark.parametrize('data, first, last', [
+    (b'\x1b[?1005h', b'\x1b[M \xc4\x80!', b'\x1b[M#\xc4\x86!'),
+    (b'\x1b[?1015h', b'\x1b[32;224;1M', b'\x1b[35;230;1M'),
+])
+def test_drag_past_the_legacy_limit(legacy_widget, session, mouse, data, first, last):
+    show(legacy_widget, data)
+    mouse.press((223, 0))
+    for col in range(224, 230):
+        mouse.move((col, 0))
+    mouse.release((229, 0))
+    assert len(session.written) == 8
+    assert (session.written[0], session.written[-1]) == (first, last)
+
+
 # Mouse movement without a button
 
 MOVES = b'\x1b[?1003h'
@@ -1845,6 +1859,14 @@ def test_same_mode_again_does_not_repeat_a_movement(widget, session, mouse):
     show(widget, SGR_MOVES)
     mouse.move((3, 3))
     show(widget, SGR_MOVES)
+    mouse.move((3, 3))
+    assert len(session.written) == 1
+
+
+def test_new_format_does_not_repeat_a_movement(widget, session, mouse):
+    show(widget, SGR_MOVES)
+    mouse.move((3, 3))
+    show(widget, b'\x1b[?1015h')
     mouse.move((3, 3))
     assert len(session.written) == 1
 

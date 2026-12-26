@@ -671,6 +671,8 @@ def check_mouse_input(start, modes, events, expected):
     ('\x1b[?1002;1006h', 4, b'\x1b[<0;5;3M\x1b[<0;5;3m'),
     # Encoded as UTF-8, the bytes above 127 would be two bytes each
     ('\x1b[?1000h', 97, b'\x1b[M \x82#\x1b[M#\x82#'),
+    ('\x1b[?1000;1005h', 97, b'\x1b[M \xc2\x82#\x1b[M#\xc2\x82#'),
+    ('\x1b[?1000;1015h', 97, b'\x1b[32;98;3M\x1b[35;98;3M'),
 ])
 def test_program_gets_mouse_clicks(start, modes, col, expected):
     events = [(QtCore.QEvent.Type.MouseButtonPress, col, LEFT, LEFT),
