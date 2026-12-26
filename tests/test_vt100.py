@@ -630,7 +630,7 @@ def dump_line_cell_by_cell(term, chars, attrs):
     width = 0
     previous = None
     for char, attr in zip(chars, attrs):
-        attr &= ~constants.WRAPPED
+        attr &= ~(constants.WRAPPED | constants.TEXT_END)
         if attr != previous:
             if previous is not None:
                 line.append('')
@@ -868,9 +868,16 @@ def test_history_gets_the_new_width(rows_term, columns):
         ['r0'.ljust(columns)]
 
 
+def resize_without_keeping_the_text(term):
+    term.keep_text_on_resize = False
+    term.set_size(100, 30)
+
+
 @pytest.mark.parametrize('clear', [lambda term: term.set_size(100, 30),
-                                   lambda term: term.write(b'\x1b[?40h\x1b[?3h')],
-                         ids=['set_size', 'DECCOLM'])
+                                   resize_without_keeping_the_text,
+                                   lambda term: term.write(b'\x1b[?40h\x1b[?3h'),
+                                   lambda term: term.write(b'\x1bc')],
+                         ids=['set_size', 'set_size without text', 'DECCOLM', 'RIS'])
 def test_clearing_the_screens_ignores_the_current_color(term, clear):
     # A full-screen program such as mc is drawing in color when the size changes
     term.write(b'\x1b[?47h\x1b[30;46m')
@@ -1418,6 +1425,310 @@ def test_turning_it_on_after_the_scrollback_got_another_width(clearing_term):
     assert text_rows(clearing_term) == ([], ['abcde', '1234567890', '>'])
 
 
+# A background color that reaches the right edge fills the row
+
+BLUE = constants.SGR39 | 4
+
+
+def color_rows(term):
+    """Return a string per row: "." for the default colors, "4" for a blue background,
+    and "?" for all other attributes."""
+    names = {constants.DEFAULTSGR: '.', BLUE: '4'}
+    attrs = [names.get(attr & ~constants.WRAPPED, '?') for attr in term.screen[term.ATTRIBUTES]]
+    return [''.join(attrs[start:start + term.w]) for start in range(0, len(attrs), term.w)]
+
+
+def blue_rows(*rows):
+    """Return output that writes blue spaces up to column 8 in some rows, counted from 1."""
+    return '\x1b[44m' + ''.join(f'\x1b[{row}H' + ' ' * 8 for row in rows) + '\x1b[m'
+
+
+def test_default_colors_leave_no_color_number(term, feed):
+    feed(term, b'\x1b[31;44m\x1b[39m')
+    assert term.attr == BLUE
+    feed(term, b'\x1b[31m\x1b[49m')
+    assert term.attr == constants.SGR49 | 0x100
+    feed(term, b'\x1b[38;5;200;48;5;100;39;49m')
+    assert term.attr == constants.DEFAULTSGR
+
+
+@pytest.mark.parametrize('sizes, expected', [
+    ([(3, 4)], '..4'),
+    ([(8, 4)], '..444444'),
+    ([(3, 4), (8, 4)], '..444444'),
+])
+@pytest.mark.parametrize('end', ['\r\n>', '\x1b[1;2H'], ids=['cursor below', 'cursor inside'])
+def test_bar_has_the_width_of_the_window(sizes, expected, end):
+    term = resized('ab\x1b[44m   \x1b[m' + end, *sizes)
+    assert color_rows(term)[0] == expected
+    assert set(''.join(color_rows(term)[1:])) == {'.'}
+    assert text_rows(term) == ([], ['ab', '>' if '>' in end else '', '', ''])
+
+
+@pytest.mark.parametrize('sizes', [[(8, 4)], [(3, 4)], [(4, 2), (9, 7), (3, 5)]])
+def test_bar_is_the_same_after_returning_to_the_first_size(sizes):
+    data = 'ab\x1b[44m   \x1b[m\r\n>'
+    term = resized(data, *sizes, (5, 4))
+    assert term.screen == resized(data).screen
+    assert not term._history
+
+
+def test_bar_is_lost_if_the_text_fills_the_row():
+    term = resized('ab\x1b[44m   \x1b[m\r\n>', (2, 4), (5, 4))
+    assert text_rows(term) == ([], ['ab', '>', '', ''])
+    assert color_rows(term) == ['.....'] * 4
+
+
+def test_colored_screen_changes_its_size():
+    data = blue_rows(1, 2, 3, 4, 5) + '\x1b[44m\x1b[Hone\x1b[2Htwo\x1b[H'
+    term = resized(data, (5, 5), first=(8, 5))
+    assert text_rows(term) == ([], ['one', 'two', '', '', ''])
+    assert color_rows(term) == ['44444'] * 5
+    assert term.set_size(10, 8)
+    assert text_rows(term) == ([], ['one', 'two'] + [''] * 6)
+    assert color_rows(term) == ['4' * 10] * 8
+
+
+def test_colored_band_above_other_rows_stays():
+    term = resized(blue_rows(3) + '\x1b[H', (8, 5), first=(8, 4))
+    assert color_rows(term) == ['.' * 8] * 2 + ['4' * 8] + ['.' * 8] * 2
+
+
+def test_new_rows_below_a_status_bar_have_the_default_colors():
+    data = blue_rows(4) + '\x1b[44m\x1b[4Hstatus\x1b[m\x1b[H'
+    term = resized(data, (8, 6), first=(8, 4))
+    assert text_rows(term)[1] == ['', '', '', 'status', '', '']
+    assert color_rows(term) == ['.' * 8] * 3 + ['4' * 8] + ['.' * 8] * 2
+
+
+def test_joined_rows_above_a_status_bar_leave_a_row_with_the_default_colors():
+    data = blue_rows(4) + '\x1b[44m\x1b[4Hstatus\x1b[m\x1b[Habcdefghij\r\n>'
+    term = resized(data, (12, 4), first=(8, 4))
+    assert text_rows(term) == ([], ['abcdefghij', '>', 'status', ''])
+    assert color_rows(term) == ['.' * 12] * 2 + ['4' * 12, '.' * 12]
+
+
+@pytest.mark.parametrize('size, text, colors', [
+    ((8, 4), ['ab', '>', '', ''], ['..4.....'] + ['.' * 8] * 3),
+    ((2, 4), ['ab', '', '>', ''], ['..', '4.', '..', '..']),
+])
+def test_color_that_ends_before_the_right_edge_is_text(size, text, colors):
+    term = resized('ab\x1b[44m \x1b[m\r\n>', size)
+    assert text_rows(term) == ([], text)
+    assert color_rows(term) == colors
+
+
+@pytest.mark.parametrize('sgr', ['1;44', '4;44', '7;44', '8;44', '31;44', '7', '31'])
+def test_cells_with_other_attributes_do_not_fill_the_row(sgr):
+    term = resized(f'ab\x1b[{sgr}m   \x1b[m\r\n>', (8, 4), (3, 4))
+    assert color_rows(term)[:3] == ['..?', '??.', '...']
+
+
+@pytest.mark.parametrize('size, text, colors', [
+    ((10, 4), ['abcdefg', '>', '', ''], ['.......444'] + ['.' * 10] * 3),
+    ((4, 4), ['abcd', 'efg', '>', ''], ['....', '...4', '....', '....']),
+])
+def test_fill_after_a_wrapped_line(size, text, colors):
+    term = resized('abcdefg\x1b[44m   \x1b[m\r\n>', size)
+    assert text_rows(term) == ([], text)
+    assert color_rows(term) == colors
+
+
+@pytest.mark.parametrize('width', [3, 8])
+def test_bar_in_the_scrollback(width):
+    term = resized('ab\x1b[44m   \x1b[m\r\n1\r\n2', (width, 2), first=(5, 2))
+    assert text_rows(term) == (['ab'], ['1', '2'])
+    assert list(term._history[0][term.ATTRIBUTES]) == \
+        [constants.DEFAULTSGR] * 2 + [BLUE] * (width - 2)
+
+
+def test_bar_after_the_colors_were_reset_separately():
+    term = resized('ab\x1b[31m\x1b[39;49m\x1b[44m   \x1b[m\r\n>', (3, 4), (8, 4))
+    assert color_rows(term)[0] == '..444444'
+
+
+def test_fill_on_the_alternate_screen():
+    term = resized('\x1b[?47h' + blue_rows(1, 2, 3, 4) + '\x1b[H', (10, 6), first=(8, 4))
+    assert color_rows(term) == ['4' * 10] * 4 + ['.' * 10] * 2
+
+
+DRAGGED = [(width, 4) for width in [*range(9, 1, -1), *range(3, 11)]]
+
+
+@pytest.mark.parametrize('sizes', [[(3, 4)], [(3, 4), (3, 6)], [(3, 4), (2, 4)], DRAGGED],
+                         ids=['once', 'twice', 'narrower', 'dragged'])
+def test_colored_text_that_once_reached_the_edge_does_not_spread(sizes):
+    data = 'ab\x1b[44m \x1b[m\r\n>'
+    term = resized(data, *sizes, (10, 4), first=(10, 4))
+    assert term.screen == resized(data, first=(10, 4)).screen
+    assert not term._history
+
+
+@pytest.mark.parametrize('start', ['', '\x1b[?47h'], ids=['cursor line', 'alternate screen'])
+def test_color_that_was_cut_does_not_spread(start):
+    term = resized(start + 'a\x1b[44m    \x1b[mb\x1b[H', (3, 4), (3, 5), (8, 4), first=(8, 4))
+    assert color_rows(term)[0] == '.44.....'
+
+
+# "ab", four blue spaces, and "x"
+WRAPPED_COLOR = 'ab\x1b[44m    \x1b[mx'
+
+
+@pytest.mark.parametrize('first', [(10, 2), (4, 2)], ids=['resized', 'wrapped by the program'])
+def test_color_does_not_spread_if_the_next_row_does_not_fit(first):
+    # The cursor is in the first row, so the end of the line below it is lost
+    term = Terminal(first[0], 3)
+    term.write(('>\x1b[2H' + WRAPPED_COLOR + '\x1b[1;2H').encode())
+    term.set_size(4, 2)
+    term.set_size(10, 2)
+    assert text_rows(term) == ([], ['>', 'ab'])
+    assert color_rows(term) == ['.' * 10, '..44......']
+
+
+@pytest.mark.parametrize('first', [(10, 2), (4, 2)], ids=['resized', 'wrapped by the program'])
+def test_color_in_the_scrollback_does_not_spread_after_clearing_the_screen(first):
+    term = resized(WRAPPED_COLOR + '\r\n>', (4, 2), first=first)
+    term.write(b'\x1b[H\x1b[2J')
+    term.set_size(10, 2)
+    assert text_rows(term) == (['ab'], ['', ''])
+    assert list(term._history[0][term.ATTRIBUTES]) == \
+        [constants.DEFAULTSGR] * 2 + [BLUE] * 2 + [constants.DEFAULTSGR] * 6
+
+
+def test_color_does_not_spread_after_erasing_the_next_row():
+    term = resized(WRAPPED_COLOR + '\x1b[2K\x1b[4H>', (10, 4), first=(4, 4))
+    assert color_rows(term)[0] == '..44......'
+
+
+def test_erasing_after_a_resize_fills_the_row_again():
+    term = resized('ab\x1b[44m \x1b[m\r\n>', (3, 4), first=(10, 4))
+    term.write(b'\x1b[1;3H\x1b[44m\x1b[K')
+    term.set_size(8, 4)
+    assert color_rows(term)[0] == '..444444'
+
+
+def test_end_of_colored_text_is_not_visible():
+    term = resized('ab\x1b[44m  \x1b[m\r\n>\x1b[4H\n', (4, 4), first=(10, 4))
+    line = ['', (0, 0, constants.DEFAULTSGR), 'ab', '', (0, 4, constants.SGR39), '  ']
+    assert term.history() == [line]
+    term = resized('ab\x1b[44m  \x1b[m\r\n>', (4, 4), first=(10, 4))
+    assert term.dump()[1][0] == line
+
+
+def test_moved_end_of_colored_text_is_not_visible():
+    term = resized('ab\x1b[44m  \x1b[m\r\n>', (4, 4), first=(10, 4))
+    # Deleting a character moves the last cell to the left
+    term.write(b'\x1b[1;1H\x1b[P')
+    flags = {item[2] for item in term.dump()[1][0] if isinstance(item, tuple)}
+    assert flags == {constants.DEFAULTSGR, constants.SGR39}
+
+
+def test_colored_text_up_to_the_edge_does_not_fill_the_row():
+    term = resized('ab\x1b[44mcde\x1b[m\r\n>', (10, 4))
+    assert color_rows(term)[0] == '..444.....'
+
+
+def test_blank_cells_in_another_color_before_the_fill_are_text():
+    term = resized('a\x1b[41m  \x1b[44m   \x1b[m\r\n>', (4, 4), first=(6, 4))
+    assert text_rows(term) == ([], ['a', '>', '', ''])
+    assert color_rows(term)[0] == '.??4'
+
+
+# Erasing with the current background color
+
+def erased(sequence, sgr, position='\x1b[2;3H'):
+    """Return a 5x4 terminal, full of text, after a sequence in the given color."""
+    term = Terminal(5, 4)
+    text = ''.join(f'\x1b[{row}H{row}bcde' for row in range(1, 5))
+    term.write(f'{text}{position}\x1b[{sgr}m{sequence}'.encode())
+    assert_buffer_sizes(term)
+    return term
+
+
+REGION = '\x1b[2;3r'
+ERASING = pytest.mark.parametrize('sequence, position, expected', [
+    ('\x1b[J', '\x1b[2;3H', ['.....', '..444', '44444', '44444']),
+    ('\x1b[1J', '\x1b[2;3H', ['44444', '444..', '.....', '.....']),
+    ('\x1b[2J', '\x1b[2;3H', ['44444', '44444', '44444', '44444']),
+    ('\x1b[K', '\x1b[2;3H', ['.....', '..444', '.....', '.....']),
+    ('\x1b[1K', '\x1b[2;3H', ['.....', '444..', '.....', '.....']),
+    ('\x1b[2K', '\x1b[2;3H', ['.....', '44444', '.....', '.....']),
+    ('\x1b[2X', '\x1b[2;3H', ['.....', '..44.', '.....', '.....']),
+    ('\x1b[2@', '\x1b[2;3H', ['.....', '..44.', '.....', '.....']),
+    ('\x1b[2P', '\x1b[2;3H', ['.....', '...44', '.....', '.....']),
+    ('\x1b[L', '\x1b[2;3H', ['.....', '44444', '.....', '.....']),
+    ('\x1b[M', '\x1b[2;3H', ['.....', '.....', '.....', '44444']),
+    ('\x1b[S', '\x1b[2;3H', ['.....', '.....', '.....', '44444']),
+    ('\x1b[2T', '\x1b[2;3H', ['44444', '44444', '.....', '.....']),
+    ('\n', '\x1b[4;3H', ['.....', '.....', '.....', '44444']),
+    ('\x1bD', '\x1b[4;3H', ['.....', '.....', '.....', '44444']),
+    ('\x1bE', '\x1b[4;3H', ['.....', '.....', '.....', '44444']),
+    ('\x1bM', '\x1b[1;3H', ['44444', '.....', '.....', '.....']),
+    ('\x1b[L', REGION + '\x1b[2;3H', ['.....', '44444', '.....', '.....']),
+    ('\x1b[M', REGION + '\x1b[2;3H', ['.....', '.....', '44444', '.....']),
+    ('\x1b[S', REGION, ['.....', '.....', '44444', '.....']),
+    ('\x1b[T', REGION, ['.....', '44444', '.....', '.....']),
+    ('\n', REGION + '\x1b[3;3H', ['.....', '.....', '44444', '.....']),
+    ('\x1bD', REGION + '\x1b[3;3H', ['.....', '.....', '44444', '.....']),
+    ('\x1bE', REGION + '\x1b[3;3H', ['.....', '.....', '44444', '.....']),
+    ('\x1bM', REGION + '\x1b[2;3H', ['.....', '44444', '.....', '.....']),
+])
+
+
+@ERASING
+def test_erased_cells_get_only_the_background_color(sequence, position, expected):
+    # Not bold, underlined, inverse, concealed, or red
+    term = erased(sequence, '1;4;7;8;31;44', position)
+    assert color_rows(term) == expected
+
+
+@ERASING
+def test_erasing_with_the_default_background(sequence, position, expected):
+    term = erased(sequence, '1;4;7;8;31;44;49', position)
+    assert color_rows(term) == ['.....'] * 4
+
+
+@pytest.mark.parametrize('sgr, color', [('41', 1), ('104', 12), ('48;5;200', 200)])
+def test_erasing_with_other_background_colors(sgr, color):
+    term = erased('\x1b[K', sgr)
+    assert [cell_attr(term, 1, x) for x in range(5)] == \
+        [constants.DEFAULTSGR] * 2 + [constants.SGR39 | color] * 3
+
+
+def test_erasing_in_color_with_split_input(feed):
+    term = Terminal(5, 2)
+    feed(term, b'ab\x1b[44m\x1b[K\x1b[m\r\n>')
+    assert text_rows(term)[1] == ['ab', '>']
+    assert color_rows(term) == ['..444', '.....']
+
+
+@pytest.mark.parametrize('position, expected', [
+    ('\x1b[4;4H', ['.....', '.....', '...44', '4....']),
+    (REGION + '\x1b[3;4H', ['.....', '...44', '4....', '.....']),
+])
+def test_wrapped_text_colors_only_its_own_cells(position, expected):
+    term = erased('xyz', '44', position)
+    assert color_rows(term) == expected
+
+
+def test_line_feed_after_wrapped_text_colors_the_new_row():
+    term = erased('xyz\n', '44', '\x1b[4;4H')
+    assert color_rows(term) == ['.....', '...44', '4....', '44444']
+
+
+def test_erased_rows_move_into_the_scrollback():
+    term = erased('\x1b[2J\x1b[m\x1b[4H\n\n', '44')
+    assert [list(row[term.ATTRIBUTES]) for row in term._history] == [[BLUE] * 5] * 2
+    assert color_rows(term) == ['44444'] * 2 + ['.....'] * 2
+
+
+def test_erased_bar_has_the_width_of_the_window():
+    term = resized('ab\x1b[44m\x1b[K\x1b[m\r\n>', (3, 4), (8, 4))
+    assert color_rows(term) == ['..444444'] + ['.' * 8] * 3
+
+
+# Random resizing
+
 def random_line(rng):
     """Return a line that does not end with a blank cell."""
     line = ''
@@ -1469,6 +1780,63 @@ def test_text_is_the_same_after_returning_to_the_first_size(seed):
     if smallest >= min(len(command), size[0]):
         assert after[first_after:last_after + 1] == rows[first:last + 1]
         assert term.cx == column
+
+
+def colored_cells(term):
+    """Return the positions of the cells with a background color in each line.
+
+    The rows of a wrapped line are joined. The result ends with the line of the cursor.
+    """
+    lines = [[]]
+    for row in all_rows(term)[:len(term._history) + term.cy + 1]:
+        lines[-1] += row[term.ATTRIBUTES]
+        if not is_marked(row):
+            lines.append([])
+    return [{x for x, attr in enumerate(line) if not attr & constants.SGR49}
+            for line in lines[:-1]]
+
+
+@pytest.mark.parametrize('seed', range(150))
+def test_background_colors_never_spread(seed):
+    rng = random.Random(seed)
+    size = (rng.randrange(2, 30), rng.randrange(2, 12))
+    data = ''
+    for _ in range(rng.randrange(1, 25)):
+        for _ in range(rng.randrange(4)):
+            data += '\x1b[%sm' % rng.choice(['0', '31', '44', '104', '7', '39;49'])
+            data += ''.join(rng.choice('ab ') for _ in range(rng.randrange(15)))
+        data += rng.choice(['', '\x1b[K', '\x1b[44m\x1b[K']) + rng.choice(['', '\x1b[m']) + '\r\n'
+    term = resized(data + '\x1b[m>', first=size)
+    before = colored_cells(term)
+    for _ in range(rng.randrange(1, 6)):
+        term.set_size(rng.randrange(2, 30), rng.randrange(2, 12))
+        assert_buffer_sizes(term)
+    term.set_size(*size)
+    after = colored_cells(term)
+    assert len(after) == len(before)
+    # A fill can be lost if the text exactly filled a row, but no other cell gets a color
+    for line_before, line_after in zip(before, after):
+        assert line_after <= line_before
+
+
+@pytest.mark.parametrize('seed', range(150))
+def test_text_colors_never_reach_the_edge_of_a_wide_window(seed):
+    rng = random.Random(seed)
+    term = Terminal(rng.randrange(2, 30), rng.randrange(2, 12))
+    for _ in range(rng.randrange(1, 8)):
+        for _ in range(rng.randrange(8)):
+            # At most 30 cells. The last one is not blank, so no color fills a row.
+            text = ''.join(rng.choice(['a', ' ', '\x1b[44m ', '\x1b[m'])
+                           for _ in range(rng.randrange(30)))
+            term.write((text + '\x1b[mx\r\n').encode())
+        term.write(rng.choice(['', '', '\x1b[%dH' % rng.randrange(1, 12), '\x1b[H\x1b[2J',
+                               '\x1b[K', '\x1b[J', '\x1b[1J', '\x1b[2K']).encode())
+        term.set_size(rng.randrange(2, 30), rng.randrange(2, 12))
+        assert_buffer_sizes(term)
+    # This is wider than any line, also if new text continues in old text
+    term.set_size(400, 5)
+    for row in all_rows(term):
+        assert row[term.ATTRIBUTES][-1] == constants.DEFAULTSGR
 
 
 # Mouse modes

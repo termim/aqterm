@@ -22,6 +22,11 @@ SGR7 = 0x00040000
 #invisible SGR8        Turn invisible text mode on            ^[[8m
 SGR8 = 0x00080000
 
+# Marks the last cell of a row as text, so that its color does not fill the row: a resize
+# moved the text to the right edge, or the text continued on a row that is gone. It is not
+# visible outside the engine.
+TEXT_END = 0x01000000
+
 # Default foreground color
 SGR39 = 0x10000000
 

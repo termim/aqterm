@@ -382,6 +382,26 @@ def test_bright_backgrounds_are_painted(colored_widget, bold):
         assert image.pixelColor(x, y).getRgb() == expected
 
 
+def test_erased_cells_are_painted_up_to_the_edge(widget):
+    def painted_colors():
+        columns = widget.column_count()
+        image = widget.grab().toImage()
+        return [[image.pixelColor(*cell_center(widget, col, row)).getRgb()
+                 for col in (0, columns - 1)] for row in (0, 1)]
+
+    blue = widget.scheme.color(4, intense=False).getRgb()
+    default = widget.backgroundColor().getRgb()
+    resize(widget, 16 + 40 * widget._char_width, 10 * widget._char_height)
+    # The cursor ends up in the third row
+    show(widget, b'\x1b[44m\x1b[K\x1b[m\r\n\r\n')
+    assert widget.column_count() == 40
+    assert painted_colors() == [[blue, blue], [default, default]]
+    resize(widget, 16 + 60 * widget._char_width, 10 * widget._char_height)
+    wait_until_shown(widget)
+    assert widget.column_count() == 60
+    assert painted_colors() == [[blue, blue], [default, default]]
+
+
 @pytest.mark.parametrize('sequence, foreground, background', [
     # Colors are pairs of a basic color and whether it is intense
     (b'31', (1, False), None), (b'1;31', (1, True), None),

@@ -267,7 +267,7 @@ class Terminal(object):
         self._scp_alt_screen = None
 
     def reset_screen(self):
-        # Screens. Like clear(), do not use the current color: it may belong to a program
+        # Screens. Unlike clear(), do not use the current color: it may belong to a program
         # on the alternate screen, and would stay on the main screen after its end.
         self.screen = (array.array('i', [ 0x20 ] * self.w * self.h),
                     array.array('i', [ constants.DEFAULTSGR ] * self.w * self.h))
@@ -347,8 +347,14 @@ class Terminal(object):
             array.array('i', [ char ] * n),
             array.array('i', [ attr ] * n))
 
-    def clear(self, y0, x0, y1, x1):
-        self.fill(y0, x0, y1, x1, 0x20, constants.DEFAULTSGR)
+    def clear(self, y0, x0, y1, x1, attr=None):
+        """Clear cells with the current background color, unless attr is given.
+
+        All other current attributes are ignored, including inverse.
+        """
+        if attr is None:
+            attr = constants.SGR39 | self.attr & (constants.SGR49 | 0xff)
+        self.fill(y0, x0, y1, x1, 0x20, attr)
 
     def erase(self, y0, x0, y1, x1):
         """Clear cells for a program.
@@ -368,17 +374,23 @@ class Terminal(object):
         while (attr := max(attrs, default=0)) >= constants.WRAPPED:
             attrs[attrs.index(attr)] = attr ^ constants.WRAPPED
 
+    def _end_line(self, attrs):
+        """The row no longer continues on the next row. Its last cell is still text."""
+        if attrs[-1] >= constants.WRAPPED:
+            attrs[-1] |= constants.TEXT_END
+        self._remove_marks(attrs)
+
     def _unmark_history(self):
         """The first row of the main screen no longer continues the scrollback."""
         if self._history:
-            self._remove_marks(self._history[-1][self.ATTRIBUTES])
+            self._end_line(self._history[-1][self.ATTRIBUTES])
 
     def _unmark_row(self, y):
         """Row y no longer continues on the next row. Row -1 is the last scrollback row."""
         if y >= 0:
             start = self.w * y
             attrs = self.screen[self.ATTRIBUTES][start:start + self.w]
-            self._remove_marks(attrs)
+            self._end_line(attrs)
             self.screen[self.ATTRIBUTES][start:start + self.w] = attrs
         elif not self.vt100_mode_alt_screen:
             self._unmark_history()
@@ -391,28 +403,45 @@ class Terminal(object):
         widths = itertools.accumulate(map(self.utf8_charwidth, chars))
         return sum(width <= w for width in widths)
 
+    def _row_fill(self, row: Row) -> int:
+        """Return the attribute that new cells at the end of the row get.
+
+        A background color that reaches the right edge fills the row in any width.
+        """
+        chars, attrs = row
+        # The last cell has no other attributes, and no mark that it belongs to the text
+        if chars[-1] == 0x20 and attrs[-1] & ~0xff == constants.SGR39:
+            return attrs[-1]
+        return constants.DEFAULTSGR
+
     def _text_length(self, row: Row) -> int:
-        """Return the number of cells without the blank cells at the end."""
+        """Return the number of cells without the blank cells that fill the row."""
         chars, attrs = row
         text = chars.tobytes().decode(self.CELL_ENCODING, 'surrogatepass')
         n = len(text.rstrip(' '))
-        # Usually, all blank cells at the end have the default colors
+        # Usually, all blank cells at the end have the same colors
         blank = attrs[n:]
-        if blank.count(constants.DEFAULTSGR) == len(blank):
+        fill = self._row_fill(row)
+        if blank.count(fill) == len(blank):
             return n
-        return max(x for x, attr in enumerate(attrs) if attr != constants.DEFAULTSGR) + 1
+        return max(x for x, attr in enumerate(attrs) if attr != fill) + 1
 
     def _is_marked(self, row: Row) -> bool:
         return max(row[self.ATTRIBUTES]) >= constants.WRAPPED
 
-    def _fit_row(self, row: Row, w: int, continues: bool = False) -> Row:
+    def _fit_row(self, row: Row, w: int, fill: int, continues: bool = False) -> Row:
         """Return a copy with w cells, cut or filled up with blank cells."""
         n = self._fitting_cells(row[self.CHARACTERS], w)
         chars, attrs = (cells[:n] for cells in row)
+        if n:
+            attrs[-1] &= ~constants.TEXT_END
         if continues and not self._is_marked((chars, attrs)):
             attrs[-1] |= constants.WRAPPED
         chars.extend([0x20] * (w - n))
-        attrs.extend([constants.DEFAULTSGR] * (w - n))
+        attrs.extend([fill] * (w - n))
+        if self._row_fill((chars, attrs)) not in (fill, constants.DEFAULTSGR):
+            # The color of the text ends at the edge only in this width
+            attrs[-1] |= constants.TEXT_END
         return chars, attrs
 
     def _rewrap_line(self, rows: list[Row], w: int) -> tuple[list[Row], list[int], list[int]]:
@@ -429,12 +458,13 @@ class Terminal(object):
             attrs += row[self.ATTRIBUTES][:n]
             old_starts.append(len(chars))
         self._remove_marks(attrs)
+        fill = self._row_fill(rows[-1])
         new_rows: list[Row] = []
         new_starts: list[int] = []
         start = 0
         while start < len(chars) or not new_rows:
             end = start + self._fitting_cells(chars[start:start + w], w)
-            new_rows.append(self._fit_row((chars[start:end], attrs[start:end]), w,
+            new_rows.append(self._fit_row((chars[start:end], attrs[start:end]), w, fill,
                                           continues=end < len(chars)))
             new_starts.append(start)
             start = end
@@ -461,7 +491,8 @@ class Terminal(object):
             if first <= cursor_row <= last:
                 for y, x in inside:
                     moved[y, x] = (len(new_rows) + y - first, x if x <= w else w - 1)
-                new_rows += [self._fit_row(row, w, self._is_marked(row)) for row in line]
+                new_rows += [self._fit_row(row, w, self._row_fill(row), self._is_marked(row))
+                             for row in line]
             else:
                 wrapped, old_starts, new_starts = self._rewrap_line(line, w)
                 for y, x in inside:
@@ -484,18 +515,19 @@ class Terminal(object):
                  screen[self.ATTRIBUTES][start:start + self.w])
                 for start in range(0, self.w * self.h, self.w)]
 
-    def _create_screen(self, rows: list[Row], w: int, h: int) -> Row:
+    def _create_screen(self, rows: list[Row], w: int, h: int,
+                       fill: int = constants.DEFAULTSGR) -> Row:
         """Return a screen with the first h rows, and blank rows below them."""
         if len(rows) >= h:
             # No row follows the last one
-            self._remove_marks(rows[h - 1][self.ATTRIBUTES])
+            self._end_line(rows[h - 1][self.ATTRIBUTES])
         chars, attrs = array.array('i'), array.array('i')
         for row in rows[:h]:
             chars += row[self.CHARACTERS]
             attrs += row[self.ATTRIBUTES]
         blank = w * h - len(chars)
         chars.extend([0x20] * blank)
-        attrs.extend([constants.DEFAULTSGR] * blank)
+        attrs.extend([fill] * blank)
         return chars, attrs
 
     def _resize_main_screen(self, screen: Row, w: int, h: int, cursor: Position,
@@ -507,9 +539,15 @@ class Terminal(object):
         top = len(self._history)
         rows = list(self._history) + self._screen_rows(screen)
         cursor_row = top + cursor[0]
-        while len(rows) - 1 > cursor_row and not self._text_length(rows[-1]):
+        # Remove the blank rows at the bottom. A band in another color above them stays.
+        fill = self._row_fill(rows[-1])
+        while (len(rows) - 1 > cursor_row and not self._text_length(rows[-1])
+               and self._row_fill(rows[-1]) == fill):
             rows.pop()
         was_full = len(rows) == top + self.h
+        if was_full:
+            # The bottom row has text or the cursor. Its color must not spread.
+            fill = constants.DEFAULTSGR
         # A saved position can be above the screen, but not above the scrollback
         positions = [(cursor_row, cursor[1]), (top, 0)]
         positions += [(max(0, top + y), x) for y, x in saved]
@@ -523,7 +561,7 @@ class Terminal(object):
         self._history.clear()
         self._history.extend(rows[:top])
         self._history_new = len(self._history)
-        return (self._create_screen(rows[top:], w, h), (cursor_row - top, cursor_col),
+        return (self._create_screen(rows[top:], w, h, fill), (cursor_row - top, cursor_col),
                 [(y - top, x) for y, x in saved])
 
     def _resize_screens(self, w: int, h: int) -> None:
@@ -540,7 +578,8 @@ class Terminal(object):
         cursor = self._main_cursor if alt else (self.cy, self.cx)
         main_screen, cursor, saved = self._resize_main_screen(main_screen, w, h, cursor, saved)
         # Programs redraw the alternate screen
-        rows = [self._fit_row(row, w) for row in self._screen_rows(alt_screen)]
+        rows = [self._fit_row(row, w, self._row_fill(row))
+                for row in self._screen_rows(alt_screen)]
         alt_screen = self._create_screen(rows, w, h)
 
         if self._scp_alt_screen is False:
@@ -558,10 +597,10 @@ class Terminal(object):
             self.cy, self.cx = cursor
 
     # Scrolling functions
-    def scroll_area_up(self, y0, y1, n = 1):
+    def scroll_area_up(self, y0, y1, n = 1, attr = None):
         n = min(y1-y0, n)
         self.poke(y0, 0, *self.peek(y0 + n, 0, y1, self.w))
-        self.clear(y1-n, 0, y1, self.w)
+        self.clear(y1-n, 0, y1, self.w, attr)
         self._scroll_area_up += n
 
     def scroll_up(self, n = 1, wrapping = False):
@@ -580,7 +619,8 @@ class Terminal(object):
             for y in range(min(n, y1)):
                 self._history.append(self.peek(y, 0, y + 1, self.w))
                 self._history_new = min(self._history_new + 1, len(self._history))
-        self.scroll_area_up(y0, y1, n)
+        # Wrapped text only colors its own cells
+        self.scroll_area_up(y0, y1, n, constants.DEFAULTSGR if wrapping else None)
 
     def scroll_area_down(self, y0, y1, n = 1):
         n = min(y1-y0, n)
@@ -1193,13 +1233,13 @@ class Terminal(object):
                 self.attr = (self.attr & (0xffff00ff ^ constants.SGR39)) | ((m - 30) << 8)
             elif m == 39:
                 # Default fg color
-                self.attr |= constants.SGR39
+                self.attr = (self.attr & 0xffff00ff) | constants.SGR39
             elif m >= 40 and m <= 47:
                 # Background
                 self.attr = (self.attr & (0xffffff00 ^ constants.SGR49)) | (m - 40)
             elif m == 49:
                 # Default bg color
-                self.attr |= constants.SGR49
+                self.attr = (self.attr & 0xffffff00) | constants.SGR49
             elif m >= 90 and m <= 97:
                 # Bright foreground, the same as 38;5;8 to 38;5;15
                 self.attr = (self.attr & (0xffff00ff ^ constants.SGR39)) | ((m - 90 + 8) << 8)
@@ -1476,6 +1516,7 @@ class Terminal(object):
             self.CELL_ENCODING, 'surrogatepass')
         attrs = attrs[:]
         self._remove_marks(attrs)
+        attrs[-1] &= ~constants.TEXT_END
         # Most lines have only one attribute, and counting it is faster than grouping
         if attrs.count(attrs[0]) == w:
             runs = [(attrs[0], w)]
@@ -1488,7 +1529,8 @@ class Terminal(object):
                 line.append("")
             bg = attr & 0x000000ff
             fg = (attr & 0x0000ff00) >> 8
-            flags = (attr & 0xffff0000)
+            # A program can move the end of the text into the row
+            flags = attr & (0xffff0000 ^ constants.TEXT_END)
             line.append((fg, bg, flags))
             line.append(text[start:start + length])
             start += length
