@@ -46,6 +46,16 @@ Programs use 24-bit colors if the variable `COLORTERM` is `truecolor`. Local she
 [automatically](api.md#shellclientsession), but [SSH hosts](api.md#sshclientsession) do
 not.
 
+## Wide characters
+
+Chinese, Japanese, and Korean characters and most emoji take two cells, as programs
+expect. If a program overwrites or erases one of the two cells, the other one becomes
+blank. A wide character that does not fit at the end of a row moves to the next row, and
+the last cell keeps its old content.
+
+The width comes from the Unicode data of Python, so very new characters can need a newer
+Python version. The font, or another installed font, must contain the characters.
+
 ## Background color of erased cells
 
 Erased cells, inserted blank cells, and new rows from scrolling get the current background
@@ -166,8 +176,8 @@ Resizing then clears the screen until the program redraws it.
   background: bright black (90) in Solarized Dark, and bright white (97) in Solarized
   Light.
 - Italic, faint, blinking, and strikethrough text is shown as normal text.
-- Emoji and other characters above U+FFFF are not shown.
-- Wide characters, such as Chinese or Japanese, may overlap or be misaligned.
+- Combining characters, such as separate accents, take a cell of their own, so the text
+  after them can be misaligned. Combined emoji, such as flags, are shown as their parts.
 - Window titles set by programs are ignored.
 - Changes of the color palette by programs are ignored.
 - Programs such as `clear` cannot clear the scrollback.
@@ -182,7 +192,6 @@ Resizing then clears the screen until the program redraws it.
 - The horizontal wheel and extra mouse buttons are not sent to programs.
 - The legacy mouse format cannot express positions past column or row 223. Clicks there
   are not sent, and drags and movement without a button stop at 223.
-- In rows with wide characters, a mouse report can have the wrong column.
 
 ## See Also
 

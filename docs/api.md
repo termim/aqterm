@@ -235,6 +235,9 @@ values can change. They also tell what the two color numbers mean:
 | `FG_RGB` or `BG_RGB` | 24-bit foreground or background, `0xRRGGBB` |
 | None of these        | One of the 256 colors, 0-255                |
 
+A line contains each wide character once, although it takes two columns. The function
+`text_width(text)` from `aqterm.vt100` returns the number of columns of a text.
+
 `take_history()` returns the lines that scrolled off the top of the main screen since the
 last call, oldest first. Lines from the alternate screen, deleted lines, and lines from a
 scroll region that starts below the top row are not saved.
