@@ -405,6 +405,30 @@ def test_only_complete_columns_are_counted(widget, session):
         assert session.sizes[-1] == engine_size(widget)
 
 
+def text_area(widget):
+    return (widget.column_count() * widget._char_width, widget.row_count() * widget._char_height)
+
+
+@pytest.mark.parametrize('size', [(800, 600), (805, 605), (1919, 1003), (5, 5)])
+def test_host_gets_the_pixel_size_of_the_text(widget, session, size):
+    resize(widget, *size)
+    assert session.pixel_sizes[-1] == text_area(widget)
+
+
+def test_font_changes_the_pixel_size(widget, session):
+    before = session.pixel_sizes[-1]
+    widget.setFont(font_of_size(widget, 20))
+    assert session.pixel_sizes[-1] == text_area(widget) != before
+
+
+def test_font_changes_the_pixel_size_of_the_same_grid(widget, session):
+    resize(widget, 5, 5)   # always the smallest grid
+    grid, before = session.sizes[-1], session.pixel_sizes[-1]
+    widget.setFont(font_of_size(widget, 20))
+    assert session.sizes[-1] == grid
+    assert session.pixel_sizes[-1] == text_area(widget) != before
+
+
 @pytest.fixture(params=['default', 'Tango Original'])
 def colored_widget(request, widget):
     if request.param != 'default':

@@ -440,7 +440,10 @@ class TerminalWidget(QtWidgets.QWidget):
     def updateGeometry(self):
         self._calculate_size()
         if self.session is not None:
-            self.session.resize(self._columns, self._rows, self.width(), self.height())
+            # Programs divide the pixel size by the columns and rows to get the cell size, so
+            # it must not include the scroll bar and the unused edge
+            self.session.resize(self._columns, self._rows,
+                                *self._pos2pixel(self._columns, self._rows))
 
     def resizeEvent(self, event):
         self._has_layout = True

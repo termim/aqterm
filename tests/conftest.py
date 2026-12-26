@@ -17,6 +17,7 @@ class FakeSession(QtCore.QObject):
         super().__init__()
         self.written = []
         self.sizes = []
+        self.pixel_sizes = []
         self.close_count = 0
 
     def write(self, data):
@@ -24,6 +25,7 @@ class FakeSession(QtCore.QObject):
 
     def resize(self, width, height, pixwidth=0, pixheight=0):
         self.sizes.append((width, height))
+        self.pixel_sizes.append((pixwidth, pixheight))
 
     def close(self):
         self.close_count += 1
