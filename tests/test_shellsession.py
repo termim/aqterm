@@ -15,6 +15,8 @@ from qtpy import QtCore, QtGui, QtWidgets
 if sys.platform == 'win32':
     pytest.skip('needs POSIX terminals', allow_module_level=True)
 
+import resource
+
 from aqterm.shellsession import ShellClientSession
 from aqterm.terminal import TerminalWidget
 
@@ -175,6 +177,17 @@ def ignored_signals():
         signal.signal(number, handler)
 
 
+@pytest.fixture
+def no_core_dump():
+    """Do not report the end of a program by SIGQUIT as a crash."""
+    limits = resource.getrlimit(resource.RLIMIT_CORE)
+    # Linux ignores 0 if core dumps go to a program such as systemd-coredump, but not 1
+    resource.setrlimit(resource.RLIMIT_CORE, (1, limits[1]))
+    yield
+    resource.setrlimit(resource.RLIMIT_CORE, limits)
+
+
+@pytest.mark.usefixtures('no_core_dump')
 @pytest.mark.parametrize('key', [b'\x03', b'\x1c'])
 def test_interrupt_works_if_the_application_ignores_it(start, ignored_signals, key):
     recorder = start(['sleep', '60'])
