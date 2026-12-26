@@ -588,12 +588,15 @@ os.read(0, 1)
 '''
 
 
-@pytest.mark.parametrize('modes, col, expected', [
-    ('\x1b[?1002;1006h', 4, b'\x1b[<0;5;3M\x1b[<0;5;3m'),
-    # Encoded as UTF-8, the bytes above 127 would be two bytes each
-    ('\x1b[?1000h', 97, b'\x1b[M \x82#\x1b[M#\x82#'),
-])
-def test_program_gets_mouse_clicks(start, modes, col, expected):
+LEFT = QtCore.Qt.MouseButton.LeftButton
+NO_BUTTON = QtCore.Qt.MouseButton.NoButton
+
+
+def check_mouse_input(start, modes, events, expected):
+    """Send mouse events to a program, and compare the bytes that it receives.
+
+    Each event has a type, a column, the button, and the held buttons.
+    """
     program = [sys.executable, '-c', READ_MOUSE, modes, str(len(expected))]
     window = WidgetWindow(start(program).session)
     widget = window.widget
@@ -601,11 +604,9 @@ def test_program_gets_mouse_clicks(start, modes, col, expected):
     widget.resize(110 * widget._char_width, 600)
     assert widget.column_count() > 98
     wait_until(lambda: 'ready' in window.text())
-    pos = QtCore.QPointF((col + 0.5) * widget._char_width, 2.5 * widget._char_height)
-    left, none = QtCore.Qt.MouseButton.LeftButton, QtCore.Qt.MouseButton.NoButton
-    for event_type, buttons in [(QtCore.QEvent.Type.MouseButtonPress, left),
-                                (QtCore.QEvent.Type.MouseButtonRelease, none)]:
-        event = QtGui.QMouseEvent(event_type, pos, pos, left, buttons,
+    for event_type, col, button, buttons in events:
+        pos = QtCore.QPointF((col + 0.5) * widget._char_width, 2.5 * widget._char_height)
+        event = QtGui.QMouseEvent(event_type, pos, pos, button, buttons,
                                   QtCore.Qt.KeyboardModifier.NoModifier)
         QtWidgets.QApplication.sendEvent(widget, event)
     wait_until(lambda: 'end' in window.text())
@@ -613,6 +614,22 @@ def test_program_gets_mouse_clicks(start, modes, col, expected):
     assert bytes(map(int, received.split())) == expected
     window.window.close()
     window.window.deleteLater()
+
+
+@pytest.mark.parametrize('modes, col, expected', [
+    ('\x1b[?1002;1006h', 4, b'\x1b[<0;5;3M\x1b[<0;5;3m'),
+    # Encoded as UTF-8, the bytes above 127 would be two bytes each
+    ('\x1b[?1000h', 97, b'\x1b[M \x82#\x1b[M#\x82#'),
+])
+def test_program_gets_mouse_clicks(start, modes, col, expected):
+    events = [(QtCore.QEvent.Type.MouseButtonPress, col, LEFT, LEFT),
+              (QtCore.QEvent.Type.MouseButtonRelease, col, LEFT, NO_BUTTON)]
+    check_mouse_input(start, modes, events, expected)
+
+
+def test_program_gets_mouse_movement(start):
+    events = [(QtCore.QEvent.Type.MouseMove, col, NO_BUTTON, NO_BUTTON) for col in (4, 5)]
+    check_mouse_input(start, '\x1b[?1003;1006h', events, b'\x1b[<35;5;3M\x1b[<35;6;3M')
 
 
 @pytest.mark.skipif(shutil.which('less') is None, reason='needs less')

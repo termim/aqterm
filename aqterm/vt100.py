@@ -208,9 +208,12 @@ class Terminal(object):
         # Width of the cells left of a position in a row, as (y, x, width), or None if it
         # is not known. Any change of the cells must clear it.
         self._line_width = None
-        # Mouse events that the program wants: 0 for none, 1000 for buttons, or 1002 for
-        # buttons and drags. A reset compares this with the new mode.
+        # Mouse events that the program wants: 0 for none, 1000 for buttons, 1002 for buttons
+        # and drags, or 1003 for buttons and all movement. A reset compares this with the
+        # new mode.
         self.vt100_mode_mouse = 0
+        # Number of changes of this mode, so that the widget notices each new program
+        self.mouse_mode_changes = 0
         # Whether the program wants markers around pasted text. A reset compares this too.
         self.vt100_mode_bracketed_paste = False
         # Whether the wheel sends arrow keys on the alternate screen. A reset turns this on,
@@ -865,8 +868,8 @@ class Terminal(object):
             elif m == '?67':
                 # Backspace/delete
                 self.vt100_mode_backspace = state
-            elif m in ('?1000', '?1002'):
-                # Mouse tracking. The last mode applies, and resetting either turns it off.
+            elif m in ('?1000', '?1002', '?1003'):
+                # Mouse tracking. The last mode applies, and resetting any turns it off.
                 self._set_mouse_tracking(int(m[1:]) if state else 0)
             elif m == '?1006':
                 # SGR format for mouse reports
@@ -920,6 +923,7 @@ class Terminal(object):
     def _set_mouse_tracking(self, mode: int) -> None:
         if mode != self.vt100_mode_mouse:
             logger.debug("Mouse tracking mode is now %d", mode)
+            self.mouse_mode_changes += 1
         self.vt100_mode_mouse = mode
 
     def _set_bracketed_paste(self, state: bool) -> None:
@@ -1557,14 +1561,16 @@ class Terminal(object):
                      modifiers: int = 0) -> bytes:
         """Return the bytes that tell the program about a mouse event.
 
-        The action is 'press', 'release', or 'move', which means a drag. The button and the
-        modifiers are MOUSE_ constants. The column and row start at 0, and are limited to
-        the screen.
+        The action is 'press', 'release', or 'move'. The button and the modifiers are MOUSE_
+        constants. A move is a drag, or a movement without a button if the button is
+        MOUSE_NONE. The column and row start at 0, and are limited to the screen.
 
         The result is empty if the program does not want the event, or if the legacy format
         cannot express the position of a press. Send it as is: pipe() would change it.
         """
-        if not self.vt100_mode_mouse or (action == 'move' and self.vt100_mode_mouse != 1002):
+        if not self.vt100_mode_mouse:
+            return b''
+        if action == 'move' and not self._wants_mouse_move(button):
             return b''
         x = max(0, min(col, self.w - 1)) + 1
         y = max(0, min(row, self.h - 1)) + 1
@@ -1579,6 +1585,11 @@ class Terminal(object):
             # This format does not tell which button was released
             code = 3 + modifiers
         return b'\x1b[M' + bytes([32 + code, 32 + min(x, limit), 32 + min(y, limit)])
+
+    def _wants_mouse_move(self, button: int) -> bool:
+        if self.vt100_mode_mouse == 1002:
+            return button != constants.MOUSE_NONE
+        return self.vt100_mode_mouse == 1003
 
     def scroll_keys(self, lines: int) -> bytes:
         """Return the arrow keys that scroll a full-screen program. Negative numbers mean up.

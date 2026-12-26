@@ -42,6 +42,7 @@ WRAPPED = 0x40000000
 MOUSE_LEFT = 0
 MOUSE_MIDDLE = 1
 MOUSE_RIGHT = 2
+MOUSE_NONE = 3   # only for movement without a button
 MOUSE_WHEEL_UP = 64
 MOUSE_WHEEL_DOWN = 65
 

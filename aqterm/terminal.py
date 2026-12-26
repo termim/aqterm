@@ -94,6 +94,8 @@ class TerminalWidget(QtWidgets.QWidget):
         self.setAutoFillBackground(False)
         self.setAttribute(QtCore.Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
         self.setCursor(QtCore.Qt.CursorShape.IBeamCursor)
+        # Programs can ask for movement without a pressed button
+        self.setMouseTracking(True)
 
         self._last_update = None
         self._screen = []
@@ -112,8 +114,10 @@ class TerminalWidget(QtWidgets.QWidget):
         # This can be changed at any time.
         self.alternate_scroll = alternate_scroll
         self._reported_buttons = []       # held buttons that the program knows about
-        self._reported_cell = None        # the last cell of the mouse while they are held
-        self._reported_move = b''         # the last movement that was sent for them
+        # The last cell and the last sent report of a drag, or of a movement without a button
+        self._reported_cell = None
+        self._reported_move = b''
+        self._seen_mode_changes = 0       # changes of the mouse mode before that movement
         self._program_got_right_press = False
         self._wheel_rest = 0              # part of a wheel step that is not sent yet
         self._clipboard = QtWidgets.QApplication.clipboard()
@@ -709,7 +713,7 @@ class TerminalWidget(QtWidgets.QWidget):
 
     # ------------------ Mouse reporting
     def _mouse_belongs_to_program(self, event):
-        """Decide who gets a new press or wheel step: the program or the user."""
+        """Decide who gets a new press, a wheel step, or a movement without a button."""
         if not (self.mouse_reporting and self.terminal.vt100_mode_mouse):
             return False
         return not self._user_keeps_mouse(event)
@@ -797,12 +801,21 @@ class TerminalWidget(QtWidgets.QWidget):
             if qt_button == event.button() or not event.buttons() & qt_button:
                 self._report_release(qt_button, self._reported_cell)
 
-    def _report_move(self, event):
+    def _report_free_move(self, event):
+        """Report a movement without a button."""
+        # After a mode change, the program may not know the last cell. During a drag, it does,
+        # and a lost release still needs the cell.
+        if self._seen_mode_changes != self.terminal.mouse_mode_changes:
+            self._seen_mode_changes = self.terminal.mouse_mode_changes
+            self._reported_cell = None
+            self._reported_move = b''
+        self._report_move(event, constants.MOUSE_NONE)
+
+    def _report_move(self, event, button):
         cell = self._event_cell(event)
         if cell == self._reported_cell:
             return
         self._reported_cell = cell
-        button = self.MOUSE_BUTTONS[self._reported_buttons[-1]]
         report = self.terminal.mouse_report('move', button, *cell, self._mouse_modifiers(event))
         # The legacy format gives the same position for all cells past its limit
         if report != self._reported_move:
@@ -900,7 +913,14 @@ class TerminalWidget(QtWidgets.QWidget):
     def mouseMoveEvent(self, event):
         self._report_lost_releases(event)
         if self._reported_buttons:
-            self._report_move(event)
+            self._report_move(event, self.MOUSE_BUTTONS[self._reported_buttons[-1]])
+            return
+        if event.buttons() == QtCore.Qt.MouseButton.NoButton:
+            if self._mouse_belongs_to_program(event):
+                self._report_free_move(event)
+            return
+        # Only the left button selects text
+        if not event.buttons() & QtCore.Qt.MouseButton.LeftButton:
             return
         if self._press_pos and self._text and self.rect().contains(event.pos()):
             move_pos = event.pos()

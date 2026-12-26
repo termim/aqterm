@@ -1479,6 +1479,219 @@ def test_legacy_drag_past_the_limit(legacy_widget, session, mouse):
     assert columns == [220, 221, 222, 223, 223]
 
 
+# Mouse movement without a button
+
+MOVES = b'\x1b[?1003h'
+SGR_MOVES = b'\x1b[?1003;1006h'
+BACK = QtCore.Qt.MouseButton.BackButton
+
+
+def select_with_shift(mouse):
+    mouse.press((0, 0), modifiers=SHIFT)
+    mouse.move((3, 0), modifiers=SHIFT)
+    mouse.release((3, 0), modifiers=SHIFT)
+
+
+def test_mouse_tracking_is_on(widget):
+    assert widget.hasMouseTracking()
+
+
+@pytest.mark.parametrize('data, expected', [
+    (SGR_MOVES, [b'\x1b[<35;3;2M', b'\x1b[<35;4;2M', b'\x1b[<35;6;5M']),
+    (MOVES, [b'\x1b[MC#"', b'\x1b[MC$"', b'\x1b[MC&%']),
+    (SGR_DRAGS, []),
+    (DRAGS, []),
+    (b'\x1b[?1000;1006h', []),
+    (b'\x1b[?1000h', []),
+    (b'', []),
+])
+def test_movement_is_reported_once_for_each_cell(widget, session, mouse, data, expected):
+    show(widget, data)
+    for cell in [(2, 1), (2, 1), (3, 1), (3, 1), (5, 4), (5, 4)]:
+        mouse.move(cell)
+    assert session.written == expected
+
+
+@pytest.mark.parametrize('data, option, action, modifiers, program', MOUSE_OWNERS)
+def test_who_gets_the_movement(widget, session, mouse, data, option, action, modifiers, program):
+    show(widget, b'some text\r\n' + data.replace(b'1002', b'1003'))
+    widget.mouse_reporting = option
+    if action:
+        action(widget)
+    mouse.move((1, 0), modifiers=modifiers)
+    mouse.move((4, 0), modifiers=modifiers)
+    assert len(session.written) == (2 if program else 0)
+    assert not widget._selection
+
+
+@pytest.mark.parametrize('before, change', [
+    pytest.param(SGR_MOVES, b'\x1b[?1003l' + SGR_MOVES, id='new program'),
+    pytest.param(SGR_MOVES, b'\x1bc' + SGR_MOVES, id='reset'),
+    pytest.param(b'\x1b[?1000;1006h', SGR_MOVES, id='from clicks'),
+    pytest.param(SGR_DRAGS, SGR_MOVES, id='from drags'),
+])
+@pytest.mark.parametrize('click', [False, True])
+def test_first_movement_after_a_mode_change(widget, session, mouse, before, change, click):
+    show(widget, before)
+    mouse.move((3, 3))
+    if click:
+        mouse.click((3, 3))
+    show(widget, change)
+    session.written.clear()
+    mouse.move((3, 3))
+    mouse.move((3, 3))
+    assert session.written == [b'\x1b[<35;4;4M']
+
+
+def test_first_legacy_movement_after_a_mode_change(legacy_widget, session, mouse):
+    show(legacy_widget, MOVES)
+    mouse.move((225, 0))
+    show(legacy_widget, b'\x1b[?1003l' + MOVES)
+    mouse.move((226, 0))   # the legacy format gives the same position
+    assert session.written == [b'\x1b[MC\xff!'] * 2
+
+
+def test_same_mode_again_does_not_repeat_a_movement(widget, session, mouse):
+    show(widget, SGR_MOVES)
+    mouse.move((3, 3))
+    show(widget, SGR_MOVES)
+    mouse.move((3, 3))
+    assert len(session.written) == 1
+
+
+def test_mode_change_during_a_click_is_not_a_drag(widget, session, mouse):
+    show(widget, SGR_DRAGS)
+    mouse.press((3, 3))
+    show(widget, SGR_MOVES)
+    mouse.move((3, 3))
+    assert session.written == [b'\x1b[<0;4;4M']
+    mouse.held = NO_BUTTON   # a lost release still has the position of the press
+    mouse.move((5, 3))
+    assert session.written[1:] == [b'\x1b[<0;4;4m', b'\x1b[<35;6;4M']
+
+
+def test_mouse_reporting_option_applies_to_the_next_movement(widget, session, mouse):
+    show(widget, SGR_MOVES)
+    widget.mouse_reporting = False
+    mouse.move((1, 0))
+    assert session.written == []
+    widget.mouse_reporting = True
+    mouse.move((2, 0))
+    assert session.written == [b'\x1b[<35;3;1M']
+    widget.mouse_reporting = False
+    mouse.move((3, 0))
+    assert len(session.written) == 1
+
+
+def test_movement_over_the_scroll_bar_is_not_reported(widget, session):
+    show(widget, SGR_MOVES)
+    for y in [100, 200]:
+        event = mouse_event(QtCore.QEvent.Type.MouseMove, widget.width() - 5, y, NO_BUTTON)
+        QtWidgets.QApplication.sendEvent(widget, event)
+    assert session.written == []
+
+
+def test_movement_around_a_drag(widget, session, mouse):
+    show(widget, SGR_MOVES)
+    mouse.move((1, 1))
+    mouse.press((1, 1))
+    mouse.move((2, 1))
+    mouse.release((2, 1))
+    mouse.move((2, 1))   # the release already told the position
+    mouse.move((3, 1), modifiers=CTRL)
+    assert session.written == [b'\x1b[<35;2;2M', b'\x1b[<0;2;2M', b'\x1b[<32;3;2M',
+                               b'\x1b[<0;3;2m', b'\x1b[<51;4;2M']
+
+
+@pytest.mark.parametrize('data', [b'', SGR_MOVES])
+def test_back_button_does_not_change_the_selection(widget, session, mouse, clipboard, data):
+    show(widget, b'some text' + data)
+    select_with_shift(mouse)
+    selection, copied = widget._selection, clipboard.content
+    assert copied.startswith('som')
+    mouse.press((3, 0), BACK)
+    mouse.move((7, 0))
+    mouse.release((7, 0), BACK)
+    assert session.written == []
+    assert widget._selection == selection
+    assert clipboard.content == copied
+
+
+def test_user_keeps_a_drag_with_movement_reports(widget, session, mouse, clipboard):
+    show(widget, b'some text' + SGR_MOVES)
+    mouse.press((0, 0), modifiers=SHIFT)
+    mouse.move((2, 0), modifiers=SHIFT)
+    mouse.move((3, 0))
+    mouse.release((3, 0))
+    assert session.written == []
+    assert clipboard.content.startswith('som')
+
+
+def test_lost_release_before_a_movement_without_a_button(widget, session, mouse):
+    show(widget, SGR_MOVES)
+    mouse.press((5, 2))
+    mouse.held = NO_BUTTON
+    session.written.clear()
+    mouse.move((6, 2))
+    assert session.written == [b'\x1b[<0;6;3m', b'\x1b[<35;7;3M']
+
+
+@pytest.mark.parametrize('data, reports', [(b'', 0), (SGR_MOVES, 2)])
+def test_movement_keeps_the_selection(widget, session, mouse, clipboard, data, reports):
+    show(widget, b'some text' + data)
+    select_with_shift(mouse)
+    selection, clipboard.content = widget._selection, 'unchanged'
+    assert selection
+    mouse.move((6, 0))
+    mouse.move((8, 2))
+    assert len(session.written) == reports
+    assert widget._selection == selection
+    assert clipboard.content == 'unchanged'
+
+
+@pytest.mark.parametrize('data, reports', [(b'', 0), (SGR_MOVES, 3)])
+def test_parent_gets_no_movement(qapp, session, data, reports):
+    class Parent(QtWidgets.QWidget):
+        moves = 0
+
+        def mouseMoveEvent(self, event):
+            self.moves += 1
+
+    parent = Parent()
+    parent.setMouseTracking(True)
+    parent.resize(1000, 800)
+    parent.show()
+    try:
+        widget = create_widget(parent, session)
+        show(widget, data)
+        for x, y in [(50, 50), (100, 50), (150, 50), (900, 50)]:   # the last is outside
+            QtTest.QTest.mouseMove(parent.windowHandle(), QtCore.QPoint(x, y))
+            QtWidgets.QApplication.processEvents()
+        assert parent.moves == 1
+        assert len(session.written) == reports
+    finally:
+        parent.close()
+        parent.deleteLater()
+
+
+def test_legacy_movement_past_the_limit(legacy_widget, session, mouse):
+    show(legacy_widget, MOVES)
+    for col in range(224, 231):
+        mouse.move((col, 0))
+    assert session.written == [b'\x1b[MC\xff!']
+
+
+def test_movement_is_not_logged(widget, session, mouse, caplog):
+    show(widget, SGR_MOVES)
+    caplog.set_level('DEBUG')
+    mouse.move((1, 0))
+    assert len(session.written) == 1
+    end_session(widget)
+    caplog.clear()
+    mouse.move((2, 0))
+    assert caplog.records == []
+
+
 class MenuWidget(TerminalWidget):
     """Record each context menu that would open."""
 

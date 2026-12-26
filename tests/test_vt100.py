@@ -2089,8 +2089,17 @@ def test_changed_screen_is_logged(caplog):
     (b'\x1b[?1002;1006h\x1b[?1006l', 1002, False),
     (b'\x1b[?1002;1006h\x1bc', 0, False),
     (b'\x1b[?1002;1006h\x1b[!p', 0, False),
-    (b'\x1b[?1003h', 0, False),
-    (b'\x1b[?1000h\x1b[?1003h', 1000, False),
+    (b'\x1b[?1003h', 1003, False),
+    (b'\x1b[?1000h\x1b[?1003h', 1003, False),
+    (b'\x1b[?1002h\x1b[?1003h', 1003, False),
+    (b'\x1b[?1003h\x1b[?1002h', 1002, False),
+    (b'\x1b[?1000h\x1b[?1003l', 0, False),
+    (b'\x1b[?1002h\x1b[?1003l', 0, False),
+    (b'\x1b[?1003h\x1b[?1003l', 0, False),
+    (b'\x1b[?1003h\x1b[?1000l', 0, False),
+    (b'\x1b[?1003h\x1b[?1002l', 0, False),
+    (b'\x1b[?1003;1006h\x1bc', 0, False),
+    (b'\x1b[?1003;1006h\x1b[!p', 0, False),
 ])
 def test_mouse_modes(term, feed, data, tracking, sgr):
     feed(term, data)
@@ -2106,8 +2115,9 @@ def test_changed_mouse_tracking_is_logged(caplog):
     assert caplog.records == []
     term.write(b'\x1b[?1000h\x1b[?1000h\x1b[?1002h\x1b[?1002l\x1b[?1002l')
     term.write(b'\x1b[?1000h\x1b[!p\x1b[?1000h\x1bc')
+    term.write(b'\x1b[?1003h\x1b[?1003h\x1b[?1003l\x1b[?1003l')
     modes = [record.args[0] for record in caplog.records]
-    assert modes == [1000, 1002, 0, 1000, 0, 1000, 0]
+    assert modes == [1000, 1002, 0, 1000, 0, 1000, 0, 1003, 0]
 
 
 # Mouse reports
@@ -2165,6 +2175,49 @@ def test_unwanted_mouse_events(term, sgr):
     assert term.mouse_report('press', 0, 1, 1) != b''
     assert term.mouse_report('release', 0, 1, 1) != b''
     assert term.mouse_report('move', 0, 1, 1) == b''
+
+
+@pytest.mark.parametrize('sgr', [b'', SGR])
+@pytest.mark.parametrize('mode, clicks, drags, moves', [
+    (b'', False, False, False),
+    (b'\x1b[?1000h', True, False, False),
+    (b'\x1b[?1002h', True, True, False),
+    (b'\x1b[?1003h', True, True, True),
+])
+def test_events_of_each_mouse_mode(term, sgr, mode, clicks, drags, moves):
+    term.write(sgr + mode)
+    for button in [constants.MOUSE_LEFT, constants.MOUSE_MIDDLE, constants.MOUSE_RIGHT]:
+        assert bool(term.mouse_report('press', button, 1, 1)) is clicks
+        assert bool(term.mouse_report('release', button, 1, 1)) is clicks
+        assert bool(term.mouse_report('move', button, 1, 1)) is drags
+    for button in [constants.MOUSE_WHEEL_UP, constants.MOUSE_WHEEL_DOWN]:
+        assert bool(term.mouse_report('press', button, 1, 1)) is clicks
+    assert bool(term.mouse_report('move', constants.MOUSE_NONE, 1, 1)) is moves
+
+
+@pytest.mark.parametrize('modifiers', [
+    0, constants.MOUSE_SHIFT, constants.MOUSE_ALT, constants.MOUSE_CTRL,
+])
+def test_move_without_a_button(term, modifiers):
+    term.write(b'\x1b[?1003h')
+    legacy = b'\x1b[M' + bytes([ord('C') + modifiers]) + b'%#'
+    assert term.mouse_report('move', constants.MOUSE_NONE, 4, 2, modifiers) == legacy
+    term.write(SGR)
+    expected = b'\x1b[<%d;5;3M' % (35 + modifiers)
+    assert term.mouse_report('move', constants.MOUSE_NONE, 4, 2, modifiers) == expected
+
+
+def test_move_without_a_button_is_limited(term, wide_term):
+    none = constants.MOUSE_NONE
+    for mode in [b'\x1b[?1003h', SGR]:
+        term.write(mode)
+        assert term.mouse_report('move', none, -5, -1) == term.mouse_report('move', none, 0, 0)
+        assert term.mouse_report('move', none, 80, 500) == term.mouse_report('move', none, 79, 23)
+    wide_term.write(b'\x1b[?1003h')
+    assert wide_term.mouse_report('move', none, 222, 222) == b'\x1b[MC\xff\xff'
+    assert wide_term.mouse_report('move', none, 223, 299) == b'\x1b[MC\xff\xff'
+    wide_term.write(SGR)
+    assert wide_term.mouse_report('move', none, 223, 299) == b'\x1b[<35;224;300M'
 
 
 @pytest.mark.parametrize('action', ['press', 'release', 'move'])
