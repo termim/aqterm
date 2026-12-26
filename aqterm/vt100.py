@@ -343,7 +343,7 @@ class Terminal(object):
                     self.utf8_char = (self.utf8_char << 6) | (char & 0x3f)
                     self.utf8_units_received += 1
                     if self.utf8_units_count == self.utf8_units_received:
-                        if self.utf8_char<0x10000:
+                        if self.utf8_char <= sys.maxunicode:
                             o += chr(self.utf8_char)
                         self.utf8_units_count = self.utf8_units_received = 0
                     continue
@@ -1578,8 +1578,7 @@ class Terminal(object):
                 continue
             if self.dumb_write(char):
                 continue
-            if char <= 0xffff:
-                self.dumb_echo(char)
+            self.dumb_echo(char)
         return True
 
     def pipe(self, d: str) -> bytes:

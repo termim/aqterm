@@ -432,7 +432,7 @@ def random_fragment(rng):
 
     kind = rng.randrange(7)
     if kind == 0:
-        return ''.join(rng.choice('ab ~\u00e9\u4e2d') for _ in range(rng.randrange(1, 30)))
+        return ''.join(rng.choice('ab ~\u00e9\u4e2d\U0001f600') for _ in range(rng.randrange(1, 30)))
     if kind == 1:
         return rng.choice('\b\t\n\r\x0e\x0f\x18')
     if kind == 2:
@@ -802,6 +802,19 @@ def test_old_text_in_the_unused_cell_is_kept_on_resize():
     assert foreground(cell_attr(term, 0, 4)) == 0
     term.set_size(10, 3)
     assert row_text(term) == 'abcde\u4e2dx'
+
+
+def test_characters_above_the_basic_plane(feed, term):
+    feed(term, 'a\U0001f600\U00020000\U0001d49cb'.encode())
+    # The mathematical letter is narrow
+    assert row_cells(term).rstrip() == 'a\U0001f600_\U00020000_\U0001d49cb'
+    assert line_text(term.dump()[1][0]).rstrip() == 'a\U0001f600\U00020000\U0001d49cb'
+
+
+@pytest.mark.parametrize('data', [b'\xf4\x90\x80\x80', b'\xf7\xbf\xbf\xbf'])
+def test_numbers_above_the_last_character_are_ignored(feed, term, data):
+    feed(term, b'a' + data + b'b')
+    assert row_text(term) == 'ab'
 
 
 # Screen lines
