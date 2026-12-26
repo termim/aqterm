@@ -32,7 +32,7 @@ dependencies    = [
 
 [project.optional-dependencies]
 pyside = ['PySide6']
-test = ['pytest', 'mypy']
+test = ['pytest', 'pytest-xdist', 'mypy']
 
 
 [project.urls]
