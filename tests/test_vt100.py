@@ -2191,3 +2191,109 @@ def test_legacy_mouse_limit(wide_term, col, row, reported):
 def test_sgr_mouse_has_no_limit(wide_term):
     wide_term.write(b'\x1b[?1002h' + SGR)
     assert wide_term.mouse_report('press', 0, 223, 299) == b'\x1b[<0;224;300M'
+
+
+# Bracketed paste
+
+PASTE_ON = b'\x1b[?2004h'
+
+
+@pytest.fixture(params=[False, True])
+def pasted(request):
+    """Return the pasted bytes, without the markers, with the mode off and on."""
+    def pasted(text, setup=b''):
+        term = Terminal(80, 24)
+        term.write(setup)
+        if not request.param:
+            return term.paste(text)
+        term.write(PASTE_ON)
+        data = term.paste(text)
+        assert data.startswith(b'\x1b[200~') and data.endswith(b'\x1b[201~')
+        return data[6:-6]
+    return pasted
+
+
+@pytest.mark.parametrize('data, enabled', [
+    (b'', False),
+    (PASTE_ON, True),
+    (b'\x1b[?2004;1h', True),
+    (b'\x1b[?1;2004h', True),
+    (PASTE_ON + b'\x1b[?2004l', False),
+    (PASTE_ON + b'\x1b[?1l', True),
+    (PASTE_ON + b'\x1b[!p', False),
+    (PASTE_ON + b'\x1bc', False),
+])
+def test_bracketed_paste_mode(term, feed, data, enabled):
+    feed(term, data)
+    assert term.vt100_mode_bracketed_paste is enabled
+    assert term.paste('a') == (b'\x1b[200~a\x1b[201~' if enabled else b'a')
+    assert row_text(term) == ''
+    assert term.read() == b''
+
+
+@pytest.mark.parametrize('text', [
+    'a~b \u00e9', '~A~~', '\tone\n\ttwo\r', 'no-break\u00a0space', 'smile \U0001f600',
+])
+def test_paste_keeps_text(pasted, text):
+    assert pasted(text) == text.encode()
+
+
+def test_paste_removes_control_characters(pasted):
+    controls = [chr(c) for c in [*range(0x20), *range(0x7f, 0xa0)] if chr(c) not in '\t\n\r']
+    assert len(controls) == 62
+    for char in controls:
+        assert pasted(f'a{char}b') == b'ab', repr(char)
+
+
+@pytest.mark.parametrize('char', ['\ud800', '\udbff', '\udc00', '\udfff'])
+def test_paste_removes_lone_surrogates(pasted, char):
+    assert pasted(f'a{char}b') == b'ab'
+
+
+@pytest.mark.parametrize('text, expected', [
+    ('safe\x1b[201~\nrun', b'safe[201~\nrun'),
+    ('safe\x9b201~\nrun', b'safe201~\nrun'),
+    ('safe\x03\nrun', b'safe\nrun'),
+])
+def test_text_cannot_end_the_paste(pasted, text, expected):
+    assert pasted(text) == expected
+
+
+@pytest.mark.parametrize('text, expected', [
+    ('a\r\nb\r\n', b'a\nb\n'),
+    ('a\nb\rc\n\rd', b'a\nb\rc\n\rd'),
+    ('a\r\x00\nb', b'a\nb'),
+    ('a\r\r\nb', b'a\r\nb'),
+])
+def test_paste_line_breaks(pasted, text, expected):
+    assert pasted(text) == expected
+
+
+def test_paste_in_new_line_mode(pasted):
+    assert pasted('a\rb', setup=b'\x1b[20h') == b'a\rb'
+
+
+@pytest.mark.parametrize('setup', [b'', PASTE_ON])
+@pytest.mark.parametrize('text', ['', '\x1b', '\x00\x03\x7f\ud800'])
+def test_paste_without_visible_text(term, setup, text):
+    term.write(setup)
+    assert term.paste(text) == b''
+
+
+def test_changed_bracketed_paste_is_logged(caplog):
+    caplog.set_level('DEBUG', logger='aqterm.vt100')
+    term = Terminal(80, 24)
+    term.write(b'\x1b[?2004l\x1b[!p\x1bc')
+    assert caplog.records == []
+    term.write(PASTE_ON * 2 + b'\x1b[?2004l' * 2 + PASTE_ON + b'\x1b[!p' + PASTE_ON + b'\x1bc')
+    states = [record.args[0] for record in caplog.records]
+    assert states == ['on', 'off'] * 3
+
+
+def test_removed_characters_are_logged_without_text(term, caplog):
+    caplog.set_level('DEBUG', logger='aqterm.vt100')
+    term.paste('secret\r\n')
+    assert caplog.records == []
+    term.paste('secret\x1b\x03')
+    assert [record.args for record in caplog.records] == [(2,)]
+    assert 'secret' not in caplog.text

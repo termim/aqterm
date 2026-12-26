@@ -465,6 +465,41 @@ def test_widget_runs_typed_commands(widget_window):
     wait_until(lambda: '\n42\n' in widget_window.text())
 
 
+class FakeClipboard:
+    """Keeps the test away from the system clipboard."""
+
+    def __init__(self, text):
+        self.content = text
+
+    def text(self, mode):
+        return self.content
+
+
+def test_pasted_lines_do_not_run_before_enter(start, monkeypatch):
+    monkeypatch.setenv('PS1', 'ready> ')
+    recorder = start(BASH + ['-i'])
+    window = WidgetWindow(recorder.session)
+    try:
+        wait_until(lambda: 'ready>' in window.text())
+        # Decide this from the raw output, so that a broken engine fails instead of skipping
+        if b'\x1b[?2004h' not in recorder.output:
+            pytest.skip('this bash does not turn on bracketed paste')
+        assert window.widget.terminal.vt100_mode_bracketed_paste
+
+        window.widget._clipboard = FakeClipboard('echo $((6 * 7))\x1b[201~\necho $((5 * 5))')
+        window.press(QtCore.Qt.Key.Key_V, '\x16', QtCore.Qt.KeyboardModifier.ControlModifier
+                     | QtCore.Qt.KeyboardModifier.ShiftModifier)
+        wait_until(lambda: 'echo $((5 * 5))' in window.text())
+        process_events(0.2)
+        assert '42' not in window.text() and '25' not in window.text()
+        window.press(QtCore.Qt.Key.Key_Return, '\r')
+        # Only the escape character is removed from the end marker in the text
+        wait_until(lambda: '\n42[201~\n25\n' in window.text())
+    finally:
+        window.window.close()
+        window.window.deleteLater()
+
+
 def test_shell_sees_the_size_of_the_widget(widget_window):
     widget = widget_window.widget
     size = f'{widget.row_count()} {widget.column_count()}'

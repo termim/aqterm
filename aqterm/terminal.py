@@ -367,7 +367,9 @@ class TerminalWidget(QtWidgets.QWidget):
         text = self._clipboard.text(mode)
         if text:
             logger.debug("Pasting %d characters", len(text))
-            self.send_text(text)
+            data = self.terminal.paste(text)
+            if data:
+                self._write(data)
 
     def stop(self):
         self._discard_waiting()

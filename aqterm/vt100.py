@@ -13,6 +13,7 @@ import bisect
 import collections
 import itertools
 import logging
+import re
 import sys
 
 from . import constants
@@ -43,6 +44,11 @@ class Terminal(object):
 
     # Legacy mouse reports send 32 plus the column or row as one byte
     LEGACY_MOUSE_LIMIT = 223
+
+    # Characters that paste() removes: control characters except tab, line feed, and carriage
+    # return, because they could end the paste or run commands, and lone surrogates, which
+    # cannot be encoded
+    PASTE_REMOVED = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff]')
 
     # CSI sequences starting with one of these prefixes have a private meaning. Only
     # the functions listed here support them.
@@ -205,6 +211,8 @@ class Terminal(object):
         # Mouse events that the program wants: 0 for none, 1000 for buttons, or 1002 for
         # buttons and drags. A reset compares this with the new mode.
         self.vt100_mode_mouse = 0
+        # Whether the program wants markers around pasted text. A reset compares this too.
+        self.vt100_mode_bracketed_paste = False
         # Whether the alternate screen is shown. A hard reset logs if this changes.
         self.vt100_mode_alt_screen = False
         self.reset_hard()
@@ -258,6 +266,7 @@ class Terminal(object):
         self.vt100_mode_backspace = False
         self._set_mouse_tracking(0)
         self.vt100_mode_mouse_sgr = False
+        self._set_bracketed_paste(False)
         # Init SCP state
         self.vt100_saved_cx = 0
         self.vt100_saved_cy = 0
@@ -857,6 +866,9 @@ class Terminal(object):
                     self._enter_alternate_screen()
                 else:
                     self._leave_alternate_screen()
+            elif m == '?2004':
+                # Bracketed paste mode
+                self._set_bracketed_paste(state)
 
     def _switch_screen(self, alternate: bool) -> None:
         """Show the alternate or the main screen. The cursor does not move."""
@@ -895,6 +907,11 @@ class Terminal(object):
         if mode != self.vt100_mode_mouse:
             logger.debug("Mouse tracking mode is now %d", mode)
         self.vt100_mode_mouse = mode
+
+    def _set_bracketed_paste(self, state: bool) -> None:
+        if state != self.vt100_mode_bracketed_paste:
+            logger.debug("Bracketed paste is now %s", "on" if state else "off")
+        self.vt100_mode_bracketed_paste = state
 
     def ctrl_SO(self):
         # Shift out
@@ -1543,6 +1560,23 @@ class Terminal(object):
             # This format does not tell which button was released
             code = 3 + modifiers
         return b'\x1b[M' + bytes([32 + code, 32 + min(x, limit), 32 + min(y, limit)])
+
+    def paste(self, text: str) -> bytes:
+        """Return the bytes that send pasted text to the program.
+
+        Control characters except tab and line breaks are removed, and "\\r\\n" becomes one
+        line break. If the program turned on bracketed paste, the text is between markers.
+
+        The result is empty if no text is left. Send it as is: pipe() would change it.
+        """
+        text, removed = self.PASTE_REMOVED.subn('', text)
+        if removed:
+            logger.debug("Removed %d characters from the pasted text", removed)
+        # Only now, because removing a character can create a new "\r\n"
+        data = self.utf8_encode(text.replace('\r\n', '\n'))
+        if data and self.vt100_mode_bracketed_paste:
+            return b'\x1b[200~' + data + b'\x1b[201~'
+        return data
 
     def _dump_line(self, chars: array.array, attrs: array.array) -> Line:
         # A saved row may be wider or narrower than the screen

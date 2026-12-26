@@ -155,6 +155,36 @@ def test_empty_paste_sends_nothing(widget, session, paste):
     assert session.written == []
 
 
+@pytest.mark.parametrize('paste', [paste_with_keyboard, paste_with_middle_click])
+def test_bracketed_paste(widget, session, paste):
+    show(widget, b'\x1b[?2004h')
+    widget._clipboard = FakeClipboard('one ~A\r\ntwo\x1b[201~\n')
+    paste(widget)
+    assert session.written == [b'\x1b[200~one ~A\ntwo[201~\n\x1b[201~']
+
+
+@pytest.mark.parametrize('paste', [paste_with_keyboard, paste_with_middle_click])
+def test_paste_without_bracketed_paste(widget, session, paste):
+    widget._clipboard = FakeClipboard('one\x03\r\ntwo\x1b\n')
+    paste(widget)
+    assert session.written == [b'one\ntwo\n']
+
+
+@pytest.mark.parametrize('mode', [b'', b'\x1b[?2004h'])
+@pytest.mark.parametrize('paste', [paste_with_keyboard, paste_with_middle_click])
+def test_paste_with_only_control_characters_sends_nothing(widget, session, paste, mode):
+    show(widget, mode)
+    widget._clipboard = FakeClipboard('\x1b\x03')
+    paste(widget)
+    assert session.written == []
+
+
+def test_sent_text_is_not_a_paste(widget, session):
+    show(widget, b'\x1b[?2004h')
+    widget.send_text('one\x03\r\n~\x1b')
+    assert session.written == [b'one\x03\r\n~\x1b']
+
+
 def test_pasted_text_is_not_logged(widget, caplog):
     caplog.set_level('DEBUG')
     widget._clipboard = FakeClipboard('secret')
