@@ -680,6 +680,42 @@ def test_program_gets_mouse_clicks(start, modes, col, expected):
     check_mouse_input(start, modes, events, expected)
 
 
+FIND_CELLS = """
+import fcntl, os, re, struct, termios, tty
+tty.setraw(0)
+print('\\x1b[?1000;1016hready', end='\\r\\n', flush=True)
+data = b''
+while data.count(b'm') < 2:
+    data += os.read(0, 100)
+rows, cols, width, height = struct.unpack('HHHH', fcntl.ioctl(0, termios.TIOCGWINSZ, bytes(8)))
+cells = [((int(x) - 1) * cols // width, (int(y) - 1) * rows // height)
+         for x, y in re.findall(rb'<0;(\\d+);(\\d+)M', data)]
+print('got', *sum(cells, ()), 'end', end='\\r\\n', flush=True)
+os.read(0, 1)
+"""
+
+
+def test_program_finds_the_cells_of_pixels(start):
+    window = WidgetWindow(start([sys.executable, '-c', FIND_CELLS]).session)
+    widget = window.widget
+    width, height = widget._char_width, widget._char_height
+    # Leave an unused edge on both sides
+    widget.resize(110 * width + width // 2, 40 * height + height // 2)
+    wait_until(lambda: 'ready' in window.text())
+    # The first and the last pixel of a cell
+    for x, y in [(97 * width, 30 * height), (98 * width - 1, 31 * height - 1)]:
+        for event_type, buttons in [(QtCore.QEvent.Type.MouseButtonPress, LEFT),
+                                    (QtCore.QEvent.Type.MouseButtonRelease, NO_BUTTON)]:
+            pos = QtCore.QPointF(x, y)
+            event = QtGui.QMouseEvent(event_type, pos, pos, LEFT, buttons,
+                                      QtCore.Qt.KeyboardModifier.NoModifier)
+            QtWidgets.QApplication.sendEvent(widget, event)
+    wait_until(lambda: 'end' in window.text())
+    assert 'got 97 30 97 30 end' in window.text()
+    window.window.close()
+    window.window.deleteLater()
+
+
 def test_program_gets_mouse_movement(start):
     events = [(QtCore.QEvent.Type.MouseMove, col, NO_BUTTON, NO_BUTTON) for col in (4, 5)]
     check_mouse_input(start, '\x1b[?1003;1006h', events, b'\x1b[<35;5;3M\x1b[<35;6;3M')

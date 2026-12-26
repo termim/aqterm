@@ -2305,6 +2305,14 @@ def test_changed_mouse_tracking_is_logged(caplog):
     (b'\x1b[?1015h\x1b[?1006l', 1015),
     (b'\x1b[?1015h\x1bc', 0),
     (b'\x1b[?1015h\x1b[!p', 0),
+    (b'\x1b[?1016h', 1016),
+    (b'\x1b[?1016h\x1b[?1016l', 0),
+    (b'\x1b[?1006;1016h', 1016),
+    (b'\x1b[?1016;1006h', 1006),
+    (b'\x1b[?1016h\x1b[?1006l', 1016),
+    (b'\x1b[?1006h\x1b[?1016l', 1006),
+    (b'\x1b[?1016h\x1bc', 0),
+    (b'\x1b[?1016h\x1b[!p', 0),
 ])
 def test_mouse_formats(term, feed, data, mouse_format):
     feed(term, data)
@@ -2329,6 +2337,7 @@ def test_changed_mouse_format_is_logged(caplog):
 SGR = b'\x1b[?1006h'
 UTF8 = b'\x1b[?1005h'
 URXVT = b'\x1b[?1015h'
+PIXELS = b'\x1b[?1016h'
 
 
 @pytest.fixture
@@ -2469,6 +2478,50 @@ def test_sgr_mouse_has_no_limit(wide_term):
 def test_utf8_mouse_report(wide_term, action, button, col, row, modifiers, expected):
     wide_term.write(b'\x1b[?1003h' + UTF8)
     assert wide_term.mouse_report(action, button, col, row, modifiers) == expected
+
+
+@pytest.mark.parametrize('action, button, modifiers, expected', [
+    ('press', constants.MOUSE_LEFT, 0, b'\x1b[<0;31;41M'),
+    ('press', constants.MOUSE_WHEEL_DOWN, 28, b'\x1b[<93;31;41M'),
+    ('release', constants.MOUSE_RIGHT, 0, b'\x1b[<2;31;41m'),
+    ('move', constants.MOUSE_LEFT, 0, b'\x1b[<32;31;41M'),
+    ('move', constants.MOUSE_NONE, 16, b'\x1b[<51;31;41M'),
+])
+def test_pixel_mouse_report(term, action, button, modifiers, expected):
+    term.write(b'\x1b[?1003h' + PIXELS)
+    assert term.mouse_report(action, button, 4, 2, modifiers, pixel=(30, 40)) == expected
+
+
+def test_pixel_mouse_position(term):
+    term.write(b'\x1b[?1003h' + PIXELS)
+    assert term.mouse_report('press', 0, 0, 0, pixel=(0, 0)) == b'\x1b[<0;1;1M'
+    assert term.mouse_report('press', 0, 0, 0, pixel=(-5, -1)) == b'\x1b[<0;1;1M'
+    assert term.mouse_report('press', 0, 79, 23, pixel=(5000, 3000)) == b'\x1b[<0;5001;3001M'
+
+
+def test_pixel_mouse_report_needs_the_pixel(term):
+    term.write(b'\x1b[?1003h' + PIXELS)
+    for action in ['press', 'release', 'move']:
+        assert term.mouse_report(action, 0, 4, 2) == b''
+
+
+@pytest.mark.parametrize('mouse_format', [b'', SGR, UTF8, URXVT])
+def test_other_mouse_formats_ignore_the_pixel(term, mouse_format):
+    term.write(b'\x1b[?1003h' + mouse_format)
+    for action in ['press', 'release', 'move']:
+        report = term.mouse_report(action, 0, 4, 2)
+        assert report and term.mouse_report(action, 0, 4, 2, pixel=(30, 40)) == report
+
+
+@pytest.mark.parametrize('mode, reported', [
+    (b'', []), (b'\x1b[?1000h', ['press', 'release']),
+    (b'\x1b[?1002h', ['press', 'release', 'move']),
+])
+def test_events_in_the_pixel_format(term, mode, reported):
+    term.write(PIXELS + mode)
+    actions = ['press', 'release', 'move']
+    assert [a for a in actions if term.mouse_report(a, 0, 1, 1, pixel=(9, 9))] == reported
+    assert term.mouse_report('move', constants.MOUSE_NONE, 1, 1, pixel=(9, 9)) == b''
 
 
 def test_utf8_mouse_limit():

@@ -15,6 +15,7 @@ import itertools
 import logging
 import re
 import sys
+from typing import Optional
 
 from . import constants
 
@@ -222,8 +223,8 @@ class Terminal(object):
         self.vt100_mode_mouse = 0
         # Number of changes of this mode, so that the widget notices each new program
         self.mouse_mode_changes = 0
-        # Format of the mouse reports: 0 for legacy, 1005 for UTF-8, 1006 for SGR, or 1015 for
-        # urxvt. A reset compares this too.
+        # Format of the mouse reports: 0 for legacy, 1005 for UTF-8, 1006 for SGR, 1015 for
+        # urxvt, or 1016 for SGR in pixels. A reset compares this too.
         self.vt100_mode_mouse_format = 0
         # Whether the program wants markers around pasted text. A reset compares this too.
         self.vt100_mode_bracketed_paste = False
@@ -877,7 +878,7 @@ class Terminal(object):
             elif m in ('?1000', '?1002', '?1003'):
                 # Mouse tracking. The last mode applies, and resetting any turns it off.
                 self._set_mouse_tracking(int(m[1:]) if state else 0)
-            elif m in ('?1005', '?1006', '?1015'):
+            elif m in ('?1005', '?1006', '?1015', '?1016'):
                 # Format of mouse reports. The last mode applies, and resetting another one
                 # changes nothing.
                 mode = int(m[1:])
@@ -1627,15 +1628,19 @@ class Terminal(object):
         return self.utf8_encode(f'\x1b[{number};{1 + modifiers}{sequence[-1]}')
 
     def mouse_report(self, action: str, button: int, col: int, row: int,
-                     modifiers: int = 0) -> bytes:
+                     modifiers: int = 0, pixel: Optional[tuple[int, int]] = None) -> bytes:
         """Return the bytes that tell the program about a mouse event.
 
         The action is 'press', 'release', or 'move'. The button and the modifiers are MOUSE_
         constants. A move is a drag, or a movement without a button if the button is
         MOUSE_NONE. The column and row start at 0, and are limited to the screen.
 
-        The result is empty if the program does not want the event, or if the format
-        cannot express the position of a press. Send it as is: pipe() would change it.
+        The pixel is the x and y position in the text area, starting at 0. Only mode ?1016
+        uses it. The engine does not know the size of a cell, so the caller must limit it.
+
+        The result is empty if the program does not want the event, if the format cannot
+        express the position of a press, or if mode ?1016 is on and the pixel is missing.
+        Send it as is: pipe() would change it.
         """
         if not self.vt100_mode_mouse:
             return b''
@@ -1644,7 +1649,11 @@ class Terminal(object):
         x = max(0, min(col, self.w - 1)) + 1
         y = max(0, min(row, self.h - 1)) + 1
         code = button + modifiers + (32 if action == 'move' else 0)
-        if self.vt100_mode_mouse_format == 1006:
+        if self.vt100_mode_mouse_format == 1016:
+            if pixel is None:
+                return b''
+            x, y = max(0, pixel[0]) + 1, max(0, pixel[1]) + 1
+        if self.vt100_mode_mouse_format in (1006, 1016):
             return b'\x1b[<%d;%d;%d%c' % (code, x, y, b'm' if action == 'release' else b'M')
 
         if action == 'release':

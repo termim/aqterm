@@ -1807,6 +1807,78 @@ def test_drag_past_the_legacy_limit(legacy_widget, session, mouse, data, first, 
     assert (session.written[0], session.written[-1]) == (first, last)
 
 
+# Mouse reports in pixels
+
+PIXEL_DRAGS = b'\x1b[?1002;1016h'
+PIXEL_MOVES = b'\x1b[?1003;1016h'
+
+
+def send_at(widget, event_type, x, y, button=NO_BUTTON, buttons=NO_BUTTON, modifiers=NO_KEY):
+    event = mouse_event(event_type, x, y, button, buttons, modifiers)
+    QtWidgets.QApplication.sendEvent(widget, event)
+
+
+def move_to(widget, x, y, buttons=NO_BUTTON, modifiers=NO_KEY):
+    send_at(widget, QtCore.QEvent.Type.MouseMove, x, y, NO_BUTTON, buttons, modifiers)
+
+
+def test_click_and_drag_in_pixels(widget, session):
+    show(widget, PIXEL_DRAGS)
+    send_at(widget, QtCore.QEvent.Type.MouseButtonPress, 30, 40, LEFT, LEFT)
+    move_to(widget, 31, 40, LEFT)
+    move_to(widget, 31, 42, LEFT)
+    send_at(widget, QtCore.QEvent.Type.MouseButtonRelease, 33, 45, LEFT)
+    assert session.written == [
+        b'\x1b[<0;31;41M', b'\x1b[<32;32;41M', b'\x1b[<32;32;43M', b'\x1b[<0;34;46m']
+
+
+def test_wheel_in_pixels(widget, session):
+    show(widget, PIXEL_DRAGS)
+    turn_wheel(widget, 120, (3, 2))
+    x, y = cell_center(widget, 3, 2)
+    assert session.written == [b'\x1b[<64;%d;%dM' % (x + 1, y + 1)]
+
+
+def test_movement_is_reported_once_for_each_pixel(widget, session):
+    show(widget, PIXEL_MOVES)
+    for x, y in [(30, 40), (30, 40), (30.9, 40.9), (30, 40), (31, 40), (31, 41)]:
+        move_to(widget, x, y)
+    move_to(widget, 31, 41, modifiers=CTRL)
+    assert session.written == [b'\x1b[<35;31;41M', b'\x1b[<35;32;41M', b'\x1b[<35;32;42M']
+
+
+def test_pixels_are_limited_to_the_text(widget, session):
+    resize(widget, 805, 605)
+    width, height = text_area(widget)
+    show(widget, PIXEL_DRAGS)
+    send_at(widget, QtCore.QEvent.Type.MouseButtonPress, 0, 0, LEFT, LEFT)
+    move_to(widget, -5, -0.5, LEFT)
+    move_to(widget, width - 1, height - 1, LEFT)
+    move_to(widget, width, height, LEFT)
+    move_to(widget, 5000, 5000, LEFT)
+    assert session.written == [b'\x1b[<0;1;1M', b'\x1b[<32;%d;%dM' % (width, height)]
+
+
+def test_lost_release_in_pixels(widget, session):
+    show(widget, PIXEL_DRAGS)
+    send_at(widget, QtCore.QEvent.Type.MouseButtonPress, 30, 40, LEFT, LEFT)
+    move_to(widget, 35, 45)
+    assert session.written == [b'\x1b[<0;31;41M', b'\x1b[<0;31;41m']
+
+
+def test_format_change_during_movement(widget, session):
+    show(widget, SGR_MOVES)
+    move_to(widget, 0, 0)
+    move_to(widget, 1, 0)
+    show(widget, b'\x1b[?1016h')
+    move_to(widget, 1, 0)
+    move_to(widget, 2, 0)
+    show(widget, b'\x1b[?1006h')
+    move_to(widget, 3, 0)
+    assert session.written == [
+        b'\x1b[<35;1;1M', b'\x1b[<35;2;1M', b'\x1b[<35;3;1M']
+
+
 # Mouse movement without a button
 
 MOVES = b'\x1b[?1003h'
