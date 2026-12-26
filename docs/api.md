@@ -30,8 +30,9 @@ pasted lines before you press Enter. Other programs cannot tell them from typed 
 shell may run each line at once. Control characters except tab and line breaks are removed
 from pasted text, and `\r\n` becomes one line break.
 
-If `+` needs Shift on your keyboard, as in the US layout, press Ctrl+Shift++. The `+` and
-`-` keys of the numeric keypad also zoom with Ctrl.
+If `+` needs Shift on your keyboard, as in the US layout, press Ctrl+Shift++. Zoom out
+with Ctrl+- without Shift: Ctrl+Shift+- is Ctrl+_ on US keyboards, which means undo in
+`bash`. The `+` and `-` keys of the numeric keypad also zoom with Ctrl.
 
 The primary selection is available on systems that support it, such as Linux with X11.
 
