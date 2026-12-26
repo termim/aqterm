@@ -673,6 +673,42 @@ def test_painted_separators_line_up(widget, size):
     assert len(offsets) == 1
 
 
+CTRL = QtCore.Qt.KeyboardModifier.ControlModifier
+SHIFT = QtCore.Qt.KeyboardModifier.ShiftModifier
+ALT = QtCore.Qt.KeyboardModifier.AltModifier
+KEYPAD = QtCore.Qt.KeyboardModifier.KeypadModifier
+
+
+@pytest.mark.parametrize('key, modifiers, text, change', [
+    ('Key_Plus', CTRL, '+', 1),
+    ('Key_Plus', CTRL | SHIFT, '+', 1),    # for example, on US keyboards
+    ('Key_Plus', CTRL | KEYPAD, '+', 1),
+    ('Key_Minus', CTRL, '-', -1),
+    ('Key_Minus', CTRL | KEYPAD, '-', -1),
+])
+def test_zoom_keys(widget, session, key, modifiers, text, change):
+    size = widget.font().pointSize()
+    session.written.clear()
+    press(widget, getattr(QtCore.Qt.Key, key), text, modifiers)
+    assert widget.font().pointSize() == size + change
+    assert session.written == []
+
+
+@pytest.mark.parametrize('key, modifiers, text', [
+    ('Key_Plus', SHIFT, '+'), ('Key_Plus', KEYPAD, '+'), ('Key_Minus', KEYPAD, '-'),
+    ('Key_Plus', CTRL | ALT, '+'), ('Key_Minus', CTRL | ALT, '-'),
+    # Ctrl+Shift+- on US keyboards is Ctrl+_, which means undo in bash
+    ('Key_Underscore', CTRL | SHIFT, '\x1f'),
+    ('Key_Minus', CTRL | SHIFT | KEYPAD, '-'),
+])
+def test_other_plus_and_minus_keys_are_sent(widget, session, key, modifiers, text):
+    size = widget.font().pointSize()
+    session.written.clear()
+    press(widget, getattr(QtCore.Qt.Key, key), text, modifiers)
+    assert widget.font().pointSize() == size
+    assert session.written == [text.encode()]
+
+
 @pytest.mark.parametrize('zoom', ['zoom_in', 'zoom_out'])
 def test_cursor_follows_zoom(widget, zoom):
     show(widget, b'hello')

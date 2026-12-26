@@ -642,11 +642,15 @@ class TerminalWidget(QtWidgets.QWidget):
         text = event.text()
         key = event.key()
         modifiers = event.modifiers()
-        ctrl = modifiers == QtCore.Qt.ControlModifier
-        ctrl_shift = modifiers == (QtCore.Qt.ControlModifier | QtCore.Qt.ShiftModifier)
-        if ctrl and key == QtCore.Qt.Key.Key_Plus:
+        ctrl = QtCore.Qt.KeyboardModifier.ControlModifier
+        shift = QtCore.Qt.KeyboardModifier.ShiftModifier
+        ctrl_shift = modifiers == ctrl | shift
+        # The keys of the numeric keypad have an additional modifier
+        zoom_modifiers = modifiers & ~QtCore.Qt.KeyboardModifier.KeypadModifier
+        # On many keyboards, such as the US layout, "+" needs Shift
+        if key == QtCore.Qt.Key.Key_Plus and zoom_modifiers in (ctrl, ctrl | shift):
             self.zoom_in()
-        elif ctrl and key == QtCore.Qt.Key.Key_Minus:
+        elif key == QtCore.Qt.Key.Key_Minus and zoom_modifiers == ctrl:
             self.zoom_out()
         elif ctrl_shift and key == QtCore.Qt.Key.Key_C:
             if self._selection:

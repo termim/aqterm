@@ -30,8 +30,8 @@ pasted lines before you press Enter. Other programs cannot tell them from typed 
 shell may run each line at once. Control characters except tab and line breaks are removed
 from pasted text, and `\r\n` becomes one line break.
 
-Ctrl++ works only if your keyboard has a `+` key that needs no Shift. On other keyboards,
-such as the US layout, and with the keys of the numeric keypad, use Ctrl+mouse wheel.
+If `+` needs Shift on your keyboard, as in the US layout, press Ctrl+Shift++. The `+` and
+`-` keys of the numeric keypad also zoom with Ctrl.
 
 The primary selection is available on systems that support it, such as Linux with X11.
 
