@@ -213,6 +213,9 @@ class Terminal(object):
         self.vt100_mode_mouse = 0
         # Whether the program wants markers around pasted text. A reset compares this too.
         self.vt100_mode_bracketed_paste = False
+        # Whether the wheel sends arrow keys on the alternate screen. A reset turns this on,
+        # and compares it too.
+        self.vt100_mode_alternate_scroll = True
         # Whether the alternate screen is shown. A hard reset logs if this changes.
         self.vt100_mode_alt_screen = False
         self.reset_hard()
@@ -267,6 +270,7 @@ class Terminal(object):
         self._set_mouse_tracking(0)
         self.vt100_mode_mouse_sgr = False
         self._set_bracketed_paste(False)
+        self._set_alternate_scroll(True)
         # Init SCP state
         self.vt100_saved_cx = 0
         self.vt100_saved_cy = 0
@@ -867,6 +871,9 @@ class Terminal(object):
             elif m == '?1006':
                 # SGR format for mouse reports
                 self.vt100_mode_mouse_sgr = state
+            elif m == '?1007':
+                # Alternate scroll mode: the wheel sends arrow keys on the alternate screen
+                self._set_alternate_scroll(state)
             elif m == '?1049':
                 # Alternate screen mode that also saves the cursor and clears the screen
                 if state:
@@ -919,6 +926,11 @@ class Terminal(object):
         if state != self.vt100_mode_bracketed_paste:
             logger.debug("Bracketed paste is now %s", "on" if state else "off")
         self.vt100_mode_bracketed_paste = state
+
+    def _set_alternate_scroll(self, state: bool) -> None:
+        if state != self.vt100_mode_alternate_scroll:
+            logger.debug("Alternate scroll is now %s", "on" if state else "off")
+        self.vt100_mode_alternate_scroll = state
 
     def ctrl_SO(self):
         # Shift out
@@ -1567,6 +1579,18 @@ class Terminal(object):
             # This format does not tell which button was released
             code = 3 + modifiers
         return b'\x1b[M' + bytes([32 + code, 32 + min(x, limit), 32 + min(y, limit)])
+
+    def scroll_keys(self, lines: int) -> bytes:
+        """Return the arrow keys that scroll a full-screen program. Negative numbers mean up.
+
+        The result is empty on the main screen, or if the program turned this mode off.
+        """
+        if not (self.vt100_mode_alt_screen and self.vt100_mode_alternate_scroll):
+            return b''
+        # Not pipe(), because it may still wait for the rest of a special key code
+        keys = (self.vt100_keyfilter_appkeys if self.vt100_mode_cursorkey
+                else self.vt100_keyfilter_ansikeys)
+        return self.utf8_encode(keys['A' if lines < 0 else 'B'] * abs(lines))
 
     def paste(self, text: str) -> bytes:
         """Return the bytes that send pasted text to the program.

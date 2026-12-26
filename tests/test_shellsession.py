@@ -4,6 +4,7 @@ import gc
 import hashlib
 import os
 import re
+import shutil
 import signal
 import sys
 import time
@@ -610,3 +611,26 @@ def test_program_gets_mouse_clicks(start, modes, col, expected):
     assert bytes(map(int, received.split())) == expected
     window.window.close()
     window.window.deleteLater()
+
+
+@pytest.mark.skipif(shutil.which('less') is None, reason='needs less')
+def test_wheel_scrolls_less(start, monkeypatch, tmp_path):
+    # Personal settings can change the keys
+    for name in [name for name in os.environ if name.startswith('LESS')]:
+        monkeypatch.delenv(name)
+    monkeypatch.delenv('XDG_CONFIG_HOME', raising=False)
+    path = tmp_path / 'lines.txt'
+    path.write_text(''.join(f'line {i}\n' for i in range(1, 501)))
+    window = WidgetWindow(start(['less', str(path)]).session)
+    try:
+        for delta, first_line in [(0, 1), (-120, 4), (120, 1)]:
+            pos = QtCore.QPointF(20, 20)
+            event = QtGui.QWheelEvent(pos, pos, QtCore.QPoint(), QtCore.QPoint(0, delta),
+                                      QtCore.Qt.MouseButton.NoButton,
+                                      QtCore.Qt.KeyboardModifier.NoModifier,
+                                      QtCore.Qt.ScrollPhase.NoScrollPhase, False)
+            QtWidgets.QApplication.sendEvent(window.widget, event)
+            wait_until(lambda: window.text().startswith(f'line {first_line}\n'))
+    finally:
+        window.window.close()
+        window.window.deleteLater()

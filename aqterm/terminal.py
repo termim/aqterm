@@ -70,6 +70,8 @@ class TerminalWidget(QtWidgets.QWidget):
 
     # Qt reports a normal step of the mouse wheel as this number of units
     WHEEL_STEP = 120
+    # Lines that a wheel step scrolls, in the history or in a full-screen program
+    WHEEL_LINES = 3
 
     sessionClosed = QtCore.Signal()
 
@@ -84,7 +86,7 @@ class TerminalWidget(QtWidgets.QWidget):
     RESUME_SIZE = 8 * 1024
 
     def __init__(self, session, scheme = None, parent=None, keep_text_on_resize=True,
-                 mouse_reporting=True):
+                 mouse_reporting=True, alternate_scroll=True):
         QtWidgets.QWidget.__init__(self, parent)
 
         self.parent().setTabOrder(self, self)
@@ -106,11 +108,14 @@ class TerminalWidget(QtWidgets.QWidget):
         self._selection = None
         # Send the mouse to programs that ask for it. This can be changed at any time.
         self.mouse_reporting = mouse_reporting
+        # Let the wheel send arrow keys to full-screen programs that do not ask for the mouse.
+        # This can be changed at any time.
+        self.alternate_scroll = alternate_scroll
         self._reported_buttons = []       # held buttons that the program knows about
         self._reported_cell = None        # the last cell of the mouse while they are held
         self._reported_move = b''         # the last movement that was sent for them
         self._program_got_right_press = False
-        self._wheel_rest = 0              # part of a wheel step that is not reported yet
+        self._wheel_rest = 0              # part of a wheel step that is not sent yet
         self._clipboard = QtWidgets.QApplication.clipboard()
         self._has_layout = False
 
@@ -650,25 +655,40 @@ class TerminalWidget(QtWidgets.QWidget):
         if key in (QtCore.Qt.Key.Key_Enter, QtCore.Qt.Key.Key_Return):
             self.return_pressed.emit()
 
-    def _report_wheel(self, event):
+    def _wheel_steps(self, event):
+        """Return the number of full wheel steps, positive for up, and keep the rest."""
         delta = event.angleDelta().y()
         if delta * self._wheel_rest < 0:
             # The direction has changed
             self._wheel_rest = 0
         # Touchpads can send many small steps
         self._wheel_rest += delta
-        button = constants.MOUSE_WHEEL_UP if self._wheel_rest > 0 else constants.MOUSE_WHEEL_DOWN
         steps = int(self._wheel_rest / self.WHEEL_STEP)   # rounds toward zero
         self._wheel_rest -= steps * self.WHEEL_STEP
+        return steps
+
+    def _report_wheel(self, event):
+        steps = self._wheel_steps(event)
+        button = constants.MOUSE_WHEEL_UP if steps > 0 else constants.MOUSE_WHEEL_DOWN
         report = self.terminal.mouse_report('press', button, *self._event_cell(event),
                                             self._mouse_modifiers(event))
         for _ in range(abs(steps)):
             self._send_mouse_report(report)
 
+    def _send_wheel_keys(self, event):
+        # Negative lines mean up
+        keys = self.terminal.scroll_keys(-self._wheel_steps(event) * self.WHEEL_LINES)
+        if keys:
+            self._write(keys)
+
     def wheelEvent(self, event):
         zoom = event.modifiers() == QtCore.Qt.ControlModifier
         if not zoom and self._mouse_belongs_to_program(event):
             self._report_wheel(event)
+            event.accept()
+            return
+        if not zoom and self._wheel_sends_keys(event):
+            self._send_wheel_keys(event)
             event.accept()
             return
         self._wheel_rest = 0
@@ -682,9 +702,9 @@ class TerminalWidget(QtWidgets.QWidget):
         else:
             delta = event.angleDelta().y()
             if delta > 0:
-                self.scrollBar.setValue(self.scrollBar.value() - 3)
+                self.scrollBar.setValue(self.scrollBar.value() - self.WHEEL_LINES)
             elif delta < 0:
-                self.scrollBar.setValue(self.scrollBar.value() + 3)
+                self.scrollBar.setValue(self.scrollBar.value() + self.WHEEL_LINES)
             event.accept()
 
     # ------------------ Mouse reporting
@@ -692,15 +712,26 @@ class TerminalWidget(QtWidgets.QWidget):
         """Decide who gets a new press or wheel step: the program or the user."""
         if not (self.mouse_reporting and self.terminal.vt100_mode_mouse):
             return False
-        # A program can end without turning tracking off
+        return not self._user_keeps_mouse(event)
+
+    def _wheel_sends_keys(self, event):
+        """Decide if the wheel sends arrow keys. Check mouse reports first."""
+        if not (self.alternate_scroll and self.terminal.vt100_mode_alt_screen
+                and self.terminal.vt100_mode_alternate_scroll):
+            return False
+        return not self._user_keeps_mouse(event)
+
+    def _user_keeps_mouse(self, event):
+        """Return True if the mouse is for the user, whatever the program wants."""
+        # A program can end without turning its modes off
         if self.session is None:
-            return False
+            return True
         if event.modifiers() & QtCore.Qt.KeyboardModifier.ShiftModifier:
-            return False
+            return True
         if self.scrollBar.maximum() != self._history_index:
-            return False
+            return True
         # The scroll bar passes some presses on to this widget
-        return not self.scrollBar.geometry().contains(event.position().toPoint())
+        return self.scrollBar.geometry().contains(event.position().toPoint())
 
     def _event_cell(self, event):
         """Return the column and row of the cell under the mouse, limited to the screen."""

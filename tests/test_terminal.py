@@ -1640,3 +1640,141 @@ def test_small_wheel_steps_are_forgotten_when_the_user_gets_the_wheel(widget, se
     turn_wheel(widget, -40, modifiers=modifiers)
     turn_wheel(widget, -40)
     assert session.written == []
+
+
+# Arrow keys from the wheel on the alternate screen
+
+ALTERNATE = b'\x1b[?1049h'
+SCROLL_OFF = b'\x1b[?1007l'
+KEYS_UP = b'\x1b[A' * 3
+KEYS_DOWN = b'\x1b[B' * 3
+HISTORY = numbered_lines(0, 200)
+
+
+@pytest.mark.parametrize('data, option, expected', [
+    pytest.param(b'', True, [], id='main screen'),
+    pytest.param(b'', False, [], id='main screen, option off'),
+    pytest.param(SCROLL_OFF, True, [], id='main screen, mode off'),
+    pytest.param(SGR_DRAGS, True, [WHEEL_UP], id='main screen, mouse'),
+    pytest.param(ALTERNATE + SGR_DRAGS, True, [WHEEL_UP], id='alternate screen, mouse'),
+    pytest.param(ALTERNATE + SGR_DRAGS + SCROLL_OFF, False, [WHEEL_UP], id='all off, mouse'),
+    pytest.param(ALTERNATE, True, [KEYS_UP], id='alternate screen'),
+    pytest.param(b'\x1b[?47h', True, [KEYS_UP], id='alternate screen of ?47'),
+    pytest.param(ALTERNATE + b'\x1b[?1h', True, [b'\x1bOA' * 3], id='application keys'),
+    pytest.param(ALTERNATE + SCROLL_OFF, True, [], id='mode off'),
+    pytest.param(ALTERNATE, False, [], id='option off'),
+    pytest.param(ALTERNATE + SCROLL_OFF, False, [], id='both off'),
+    pytest.param(ALTERNATE + b'\x1b[?1049l', True, [], id='back on the main screen'),
+])
+def test_what_the_wheel_does(widget, session, data, option, expected):
+    show(widget, HISTORY + data)
+    widget.alternate_scroll = option
+    before = widget.scrollBar.value()
+    assert turn_wheel(widget, 120).isAccepted()
+    assert session.written == expected
+    # The history scrolls by as many lines as the program
+    assert widget.scrollBar.value() == (before if expected else before - 3)
+
+
+@pytest.mark.parametrize('action, modifiers', [
+    (None, SHIFT), (None, SHIFT | CTRL), (end_session, NO_KEY),
+])
+def test_user_keeps_the_wheel_on_the_alternate_screen(widget, session, action, modifiers):
+    show(widget, HISTORY + ALTERNATE)
+    if action:
+        action(widget)
+    before = widget.scrollBar.value()
+    turn_wheel(widget, 120, modifiers=modifiers)
+    assert session.written == []
+    assert widget.scrollBar.value() == before - 3
+
+
+def test_wheel_over_the_scroll_bar_on_the_alternate_screen(widget, session):
+    show(widget, HISTORY + ALTERNATE)
+    before = widget.scrollBar.value()
+    cell = (widget.scrollBar.geometry().center().x() // widget._char_width, 1)
+    assert widget.scrollBar.geometry().contains(*cell_center(widget, *cell))
+    turn_wheel(widget, 120, cell)
+    assert session.written == []
+    assert widget.scrollBar.value() == before - 3
+
+
+def test_wheel_sends_keys_again_at_the_newest_line(widget, session):
+    show(widget, HISTORY + ALTERNATE)
+    turn_wheel(widget, 120, modifiers=SHIFT)
+    turn_wheel(widget, -120)
+    assert session.written == []
+    assert widget.scrollBar.value() == widget.scrollBar.maximum()
+    turn_wheel(widget, -120)
+    assert session.written == [KEYS_DOWN]
+
+
+def test_ctrl_wheel_zooms_on_the_alternate_screen(widget, session):
+    show(widget, ALTERNATE)
+    size = widget.font().pointSize()
+    turn_wheel(widget, 120, modifiers=CTRL)
+    assert widget.font().pointSize() == size + 1
+    turn_wheel(widget, -120, modifiers=CTRL)
+    assert widget.font().pointSize() == size
+    assert session.written == []
+
+
+@pytest.mark.parametrize('deltas, expected', [
+    ([120], [KEYS_UP]),
+    ([-120], [KEYS_DOWN]),
+    ([240], [KEYS_UP * 2]),
+    ([40, 40], []),
+    ([40, 40, 40], [KEYS_UP]),
+    ([-50, -50, -50, -90], [KEYS_DOWN] * 2),
+    ([80, -80, -40], [KEYS_DOWN]),
+    ([80, -80, 80], []),
+    ([0], []),                      # 0 is a sideways movement
+    ([60, 0, 60], [KEYS_UP]),
+])
+def test_wheel_steps_as_keys(widget, session, deltas, expected):
+    show(widget, HISTORY + ALTERNATE)
+    before = widget.scrollBar.value()
+    for delta in deltas:
+        assert turn_wheel(widget, delta).isAccepted()
+        assert widget.scrollBar.value() == before
+    assert session.written == expected
+
+
+@pytest.mark.parametrize('modifiers', [ALT, CTRL | ALT])
+def test_alt_does_not_change_the_keys(widget, session, modifiers):
+    show(widget, ALTERNATE)
+    size = widget.font().pointSize()
+    turn_wheel(widget, -120, modifiers=modifiers)
+    assert session.written == [KEYS_DOWN]
+    assert widget.font().pointSize() == size
+
+
+@pytest.mark.parametrize('modifiers', [SHIFT, CTRL])
+def test_small_steps_for_keys_are_forgotten_when_the_user_gets_the_wheel(widget, session,
+                                                                         modifiers):
+    show(widget, ALTERNATE)
+    turn_wheel(widget, -80)
+    turn_wheel(widget, -40, modifiers=modifiers)
+    turn_wheel(widget, -40)
+    assert session.written == []
+
+
+def test_alternate_scroll_option(window, session):
+    widget = create_widget(window, session, alternate_scroll=False)
+    show(widget, ALTERNATE)
+    turn_wheel(widget, 120)
+    assert session.written == []
+    widget.alternate_scroll = True
+    turn_wheel(widget, 120)
+    assert session.written == [KEYS_UP]
+
+
+def test_alternate_scroll_is_on_by_default(widget):
+    assert widget.alternate_scroll is True
+
+
+def test_wheel_sends_keys_if_mouse_reporting_is_off(widget, session):
+    show(widget, ALTERNATE + SGR_DRAGS)
+    widget.mouse_reporting = False
+    turn_wheel(widget, -120)
+    assert session.written == [KEYS_DOWN]

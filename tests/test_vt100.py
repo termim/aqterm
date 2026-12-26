@@ -2339,3 +2339,64 @@ def test_dropped_surrogates_are_logged_without_text(term, caplog):
     term.pipe('secret\ud83d\ude00')
     assert [record.args for record in caplog.records] == [(2,)]
     assert 'secret' not in caplog.text
+
+
+# Alternate scroll mode
+
+SCROLL_OFF = b'\x1b[?1007l'
+ALTERNATE_SCREENS = [b'\x1b[?1049h', b'\x1b[?47h']
+
+
+@pytest.mark.parametrize('data, enabled', [
+    (b'', True),
+    (SCROLL_OFF, False),
+    (b'\x1b[?1007;1l', False),
+    (b'\x1b[?1;1007l', False),
+    (SCROLL_OFF + b'\x1b[?1007h', True),
+    (SCROLL_OFF + b'\x1b[?1;1007h', True),
+    (SCROLL_OFF + b'\x1b[?1h', False),
+    (SCROLL_OFF + b'\x1b[!p', True),
+    (SCROLL_OFF + b'\x1bc', True),
+])
+def test_alternate_scroll_mode(term, feed, data, enabled):
+    feed(term, data)
+    assert term.vt100_mode_alternate_scroll is enabled
+    term.write(b'\x1b[?1l\x1b[?1049h')
+    assert term.scroll_keys(1) == (b'\x1b[B' if enabled else b'')
+    assert row_text(term) == ''
+    assert term.read() == b''
+
+
+@pytest.mark.parametrize('screen', ALTERNATE_SCREENS)
+@pytest.mark.parametrize('cursor_keys, prefix', [(b'', b'\x1b['), (b'\x1b[?1h', b'\x1bO')])
+def test_scroll_keys(term, screen, cursor_keys, prefix):
+    term.write(screen + cursor_keys)
+    assert term.scroll_keys(-2) == (prefix + b'A') * 2
+    assert term.scroll_keys(3) == (prefix + b'B') * 3
+    assert term.scroll_keys(0) == b''
+
+
+@pytest.mark.parametrize('data', [
+    b'', b'\x1b[?1049h\x1b[?1049l', b'\x1b[?47h\x1b[?47l', b'\x1b[?1049h\x1bc',
+])
+def test_no_scroll_keys_on_the_main_screen(term, data):
+    term.write(data)
+    assert term.scroll_keys(-3) == term.scroll_keys(3) == b''
+
+
+def test_scroll_keys_do_not_break_an_unfinished_key_code(term):
+    term.write(b'\x1b[?1049h')
+    assert term.pipe('~') == b''
+    assert term.scroll_keys(2) == b'\x1b[B' * 2
+    assert term.pipe('A') == b'\x1b[A'
+
+
+def test_changed_alternate_scroll_is_logged(caplog):
+    caplog.set_level('DEBUG', logger='aqterm.vt100')
+    term = Terminal(80, 24)
+    term.write(b'\x1b[?1007h\x1b[!p\x1bc')
+    assert caplog.records == []
+    term.write(SCROLL_OFF * 2 + b'\x1b[?1007h' * 2 + SCROLL_OFF + b'\x1b[!p' + SCROLL_OFF
+               + b'\x1bc')
+    states = [record.args[0] for record in caplog.records]
+    assert states == ['off', 'on'] * 3
