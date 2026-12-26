@@ -27,6 +27,7 @@ understands. It ignores sequences it does not know.
 | Bold               | 1                                                 |
 | Underline          | 4, off: 24                                        |
 | Inverse            | 7, off: 27                                        |
+| Hidden             | 8, off: 28                                        |
 | Eight basic colors | 30-37, 40-47, defaults: 39 and 49                 |
 | Bright colors      | 90-97, 100-107                                    |
 | 256 colors         | `38;5;n` and `48;5;n`, also `38:5:n`              |
@@ -135,8 +136,6 @@ Resizing then clears the screen until the program redraws it.
   background: bright black (90) in Solarized Dark, and bright white (97) in Solarized
   Light.
 - Italic, faint, blinking, and strikethrough text is shown as normal text.
-- Hidden text (code 8) is also shown as normal text, so it does not protect secrets.
-  Password prompts are not affected if they print nothing, as most do.
 - Emoji and other characters above U+FFFF are not shown.
 - Wide characters, such as Chinese or Japanese, may overlap or be misaligned.
 - Window titles set by programs are ignored.

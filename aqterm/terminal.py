@@ -360,6 +360,9 @@ class TerminalWidget(QtWidgets.QWidget):
         font.setLetterSpacing(QtGui.QFont.SpacingType.AbsoluteSpacing, self._letter_spacing)
         if attrs & constants.SGR7:
             foregroundColor, backgroundColor = backgroundColor, foregroundColor
+        if attrs & constants.SGR8:
+            # Hidden text only shows its background. It can still be selected and copied.
+            foregroundColor = backgroundColor
         if attrs & constants.SGR4:
             font.setUnderline(True)
         if attrs & constants.SGR1:

@@ -495,6 +495,34 @@ def test_24_bit_backgrounds_are_painted(colored_widget):
     assert painted == colors + [(9, 8, 7)]
 
 
+@pytest.mark.parametrize('colors', [
+    b'', b'1', b'4', b'31', b'31;44', b'1;4;91;104', b'7', b'7;31;44',
+    b'38;2;255;128;1;48;2;1;2;3', b'7;4;38;2;255;128;1;48;2;1;2;3',
+])
+def test_hidden_text_is_not_painted(colored_widget, colors):
+    widget = colored_widget
+
+    def painted_colors(sgr):
+        # The cursor ends up in another row
+        show(widget, b'\x1bc\x1b[%smsecret\x1b[m\r\n' % sgr)
+        image = widget.grab().toImage()
+        return {image.pixelColor(x, y).getRgb() for x in range(6 * widget._char_width)
+                for y in range(widget._char_height)}
+
+    visible = painted_colors(colors)
+    style = next(item for item in widget._screen[0] if isinstance(item, tuple))
+    background = widget.mapToStyle(*style)[1].getRgb()
+    assert len(visible) > 1
+    assert painted_colors(colors + b';8') == {background}
+    # Code 28 shows new text again
+    assert painted_colors(colors + b';8;28') == visible
+
+
+def test_hidden_text_can_be_copied(widget):
+    show(widget, b'\x1b[8msecret\x1b[m')
+    assert widget.text().startswith('secret')
+
+
 def test_unused_space_shows_the_background(widget):
     # Half a cell is left over on both sides
     width = 50 * widget._char_width + widget._char_width // 2
