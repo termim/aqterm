@@ -127,6 +127,27 @@ def test_window_limits_the_waiting_output(qapp, monkeypatch):
     run(scenario())
 
 
+@pytest.mark.parametrize('options, expected', [
+    ({}, 'xterm-256color'),
+    ({'term_type': 'vt100'}, 'vt100'),
+])
+def test_terminal_type(qapp, monkeypatch, options, expected):
+    received = []
+
+    def record_terminal_type(process):
+        received.append(process.get_terminal_type())
+        process.exit(0)
+
+    async def scenario():
+        async with ssh_server(monkeypatch,
+                              process_factory=record_terminal_type) as connection_closed:
+            await SSHClientSession.create_session(host='test', **options)
+            await connection_closed.wait()
+
+    run(scenario())
+    assert received == [expected]
+
+
 OUTPUT = 'x' * 100000
 
 

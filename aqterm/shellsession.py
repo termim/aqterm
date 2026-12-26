@@ -110,8 +110,9 @@ class ShellClientSession(QtCore.QObject):
             args = [os.fspath(program)]
         else:
             args = [os.fspath(arg) for arg in program or ['bash']]
+        term_type = term_type or 'xterm-256color'
         child_env = dict(os.environ if env is None else env)
-        child_env['TERM'] = term_type or 'xterm-color'
+        child_env['TERM'] = term_type
         # Programs would prefer these to the real size
         child_env.pop('LINES', None)
         child_env.pop('COLUMNS', None)
@@ -131,8 +132,8 @@ class ShellClientSession(QtCore.QObject):
             raise
         finally:
             os.close(child_fd)
-        logger.debug('Shell %s started, process %d, size %dx%d', args[0], process.pid,
-                     width, height)
+        logger.debug('Shell %s started, process %d, size %dx%d, terminal type %s', args[0],
+                     process.pid, width, height, term_type)
         return cls(fd, process)
 
 

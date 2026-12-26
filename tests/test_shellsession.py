@@ -132,7 +132,7 @@ def test_default_settings(start, monkeypatch):
     monkeypatch.setenv('LINES', '5')
     monkeypatch.setenv('COLUMNS', '5')
     assert run_python(start, SHOW_SETTINGS) == [
-        'xterm-color', '80', '24', os.getcwd(), 'inherited', 'None', 'None']
+        'xterm-256color', '80', '24', os.getcwd(), 'inherited', 'None', 'None']
 
 
 def test_custom_settings(start, tmp_path):

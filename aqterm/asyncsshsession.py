@@ -30,6 +30,7 @@ class SSHClientSession(QtCore.QObject, asyncssh.SSHClientSession):
                              term_type: Optional[str] = None,
                              term_size: Optional[tuple[int, int]] = None) -> "SSHClientSession":
 
+        term_type = term_type or 'xterm-256color'
         try:
             conn = await asyncssh.connect(host)
         except Exception as exc:
@@ -40,7 +41,7 @@ class SSHClientSession(QtCore.QObject, asyncssh.SSHClientSession):
             chan, ssh_session = await conn.create_session(
                                         cls,
                                         program or '/usr/bin/bash',
-                                        term_type=term_type or 'xterm-color',
+                                        term_type=term_type,
                                         term_size=term_size or (80, 24),
                                         encoding=None,
                                         window=cls.WINDOW_SIZE,
@@ -50,7 +51,7 @@ class SSHClientSession(QtCore.QObject, asyncssh.SSHClientSession):
             logger.error('SSH session failed to open: %r', exc)
             conn.close()
             raise
-        logger.debug('SSH session opened')
+        logger.debug('SSH session opened, terminal type %s', term_type)
         session = cast("SSHClientSession", ssh_session)
         session._conn = conn
         return session
