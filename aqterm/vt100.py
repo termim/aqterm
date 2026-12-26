@@ -336,7 +336,7 @@ class Terminal(object):
         return o
 
     def utf8_encode(self, d):
-        return d.encode(constants.FS_ENCODING)
+        return d.encode(constants.ENCODING)
 
     def utf8_charwidth(self, char):
         if char >= 0x2e80:

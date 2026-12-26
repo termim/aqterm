@@ -1,9 +1,8 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
 
-import sys
-
-FS_ENCODING = sys.getfilesystemencoding()
+# The engine also decodes output as UTF-8, whatever the locale of the application is
+ENCODING = 'utf-8'
 
 # VT100 Constants and masks
 

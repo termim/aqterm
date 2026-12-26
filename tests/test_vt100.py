@@ -1,4 +1,7 @@
+import os
 import random
+import subprocess
+import sys
 
 import pytest
 
@@ -2297,3 +2300,27 @@ def test_removed_characters_are_logged_without_text(term, caplog):
     term.paste('secret\x1b\x03')
     assert [record.args for record in caplog.records] == [(2,)]
     assert 'secret' not in caplog.text
+
+
+# Encoding of the input
+
+ENCODE_INPUT = '''
+import sys
+from aqterm.vt100 import Terminal
+
+term = Terminal(80, 24)
+print(sys.getfilesystemencoding())
+print(ascii(term.pipe('\\u20ac \\u00e9')))
+print(ascii(term.paste('\\u20ac \\u00e9')))
+'''
+
+
+def test_input_is_utf8_in_any_locale():
+    # Python chooses the encoding of the locale when it starts, so this needs a new process
+    env = {**os.environ, 'LC_ALL': 'C', 'PYTHONUTF8': '0', 'PYTHONCOERCECLOCALE': '0'}
+    result = subprocess.run([sys.executable, '-c', ENCODE_INPUT], env=env,
+                            capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    encoding, typed, pasted = result.stdout.splitlines()
+    assert encoding != 'utf-8'
+    assert typed == pasted == repr('\u20ac \u00e9'.encode())
