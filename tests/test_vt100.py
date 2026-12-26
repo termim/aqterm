@@ -2324,3 +2324,18 @@ def test_input_is_utf8_in_any_locale():
     encoding, typed, pasted = result.stdout.splitlines()
     assert encoding != 'utf-8'
     assert typed == pasted == repr('\u20ac \u00e9'.encode())
+
+
+@pytest.mark.parametrize('char', ['\ud800', '\udbff', '\udc00', '\udfff'])
+def test_lone_surrogates_are_not_sent(term, char):
+    assert term.pipe(f'a{char}\U0001f600b') == 'a\U0001f600b'.encode()
+    assert term.pipe(char) == b''
+
+
+def test_dropped_surrogates_are_logged_without_text(term, caplog):
+    caplog.set_level('DEBUG', logger='aqterm.vt100')
+    term.pipe('secret \U0001f600')
+    assert caplog.records == []
+    term.pipe('secret\ud83d\ude00')
+    assert [record.args for record in caplog.records] == [(2,)]
+    assert 'secret' not in caplog.text

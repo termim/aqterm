@@ -131,6 +131,20 @@ def test_control_key(widget, session):
     assert session.written == [b'\x03']
 
 
+@pytest.mark.parametrize('send', [TerminalWidget.send, TerminalWidget.send_text])
+def test_lone_surrogate_is_not_sent(widget, session, send):
+    # Half of an emoji
+    send(widget, 'a\ud83db')
+    assert session.written == [b'ab']
+
+
+def test_key_with_lone_surrogate_is_ignored(widget, session):
+    # PyQt6 passes this text on, but PySide6 does not
+    press(widget, Key.Key_unknown, '\ud83d')
+    press(widget, Key.Key_A, 'a')
+    assert b''.join(session.written) == b'a'
+
+
 def paste_with_keyboard(widget):
     press(widget, Key.Key_V, '\x16', QtCore.Qt.KeyboardModifier.ControlModifier
           | QtCore.Qt.KeyboardModifier.ShiftModifier)

@@ -336,7 +336,14 @@ class Terminal(object):
         return o
 
     def utf8_encode(self, d):
-        return d.encode(constants.ENCODING)
+        try:
+            return d.encode(constants.ENCODING)
+        except UnicodeEncodeError:
+            # Only lone surrogates, such as half of an emoji, cannot be encoded
+            kept = d.encode(constants.ENCODING, 'ignore')
+            logger.debug("Dropped %d characters that cannot be encoded",
+                         len(d) - len(kept.decode(constants.ENCODING)))
+            return kept
 
     def utf8_charwidth(self, char):
         if char >= 0x2e80:
