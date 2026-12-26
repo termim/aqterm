@@ -78,6 +78,7 @@ they erase.
 | `?1006` | SGR format for mouse reports, without a size limit |
 | `?1007` | Wheel sends arrow keys on the alternate screen     |
 | `?1015` | urxvt format for mouse reports, in decimal numbers |
+| `?1016` | SGR format for mouse reports, in pixels            |
 | `?1049` | Blank alternate screen, with a saved cursor        |
 | `?2004` | Bracketed paste: mark pasted text                  |
 
@@ -92,13 +93,17 @@ terminal type, `xterm-256color`, use `?1049`. With `xterm-color`, they use `?47`
 
 The last of `?1000`, `?1002`, and `?1003` that was turned on decides which mouse events
 are reported. Turning any of them off stops the reports, and so does a reset. Drags and
-other movement are reported once for each new cell. Applications can turn this off with
-[`mouse_reporting`](api.md#terminalwidget).
+other movement are reported once for each new cell, or for each new pixel with `?1016`.
+Applications can turn this off with [`mouse_reporting`](api.md#terminalwidget).
 
-The last of `?1005`, `?1006`, and `?1015` that was turned on decides the format of the
-reports. Turning off one that does not apply changes nothing. Without them, and after a
-reset, mouse reports use the legacy format. Only the SGR format tells which button was
-released.
+The last of `?1005`, `?1006`, `?1015`, and `?1016` that was turned on decides the format
+of the reports. Turning off one that does not apply changes nothing. Without them, and
+after a reset, mouse reports use the legacy format. Only the SGR formats, `?1006` and
+`?1016`, tell which button was released.
+
+With `?1016`, positions are counted in pixels from the top left corner of the text,
+starting at 1. To find the cell, programs can divide the pixel size of the terminal by its
+columns and rows. This size does not include the scroll bar and the unused edge.
 
 `?1007` is on by default, so that the wheel also works in full-screen programs that do not
 ask for the mouse. A reset turns it on again. Each wheel step sends three Up or Down keys.

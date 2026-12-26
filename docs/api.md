@@ -181,6 +181,9 @@ class MySession(QtCore.QObject):
 Pass the bytes from `write()` on without decoding them. Mouse reports in the legacy format
 may not be valid UTF-8.
 
+`resize()` gets the number of columns and rows, and the size of the text area in pixels.
+Pass on the pixels too if you can: programs need them for mouse mode `?1016`.
+
 The widget processes a lot of output in small steps, so that it can still react to the
 user. If more than 32 KiB are waiting, it calls `pause_reading()`, and later
 `resume_reading()`. Without these two methods, the amount of waiting output has no limit.
@@ -249,8 +252,8 @@ also return all lines again.
 With `Terminal(80, 24, keep_text_on_resize=False)`, a changed size clears the screen
 instead. The history does not change then, so your copy stays valid.
 
-`mouse_report(action, button, col, row, modifiers=0)` returns the bytes that tell the
-program about a mouse event. Send them to the program unchanged.
+`mouse_report(action, button, col, row, modifiers=0, pixel=None)` returns the bytes that
+tell the program about a mouse event. Send them to the program unchanged.
 
 ```python
 from aqterm import constants
@@ -263,6 +266,11 @@ The action is `'press'`, `'release'`, or `'move'`. A move with a button is a dra
 movement without a button, use `constants.MOUSE_NONE`. A wheel step is a press without a
 release. The column and row start at 0. The result is empty if the program did not ask for
 the event, or if the format cannot express the position of a press.
+
+Mode `?1016` reports pixels instead of cells. For this mode, also pass the position in the
+text area as `pixel=(x, y)`, starting at 0. Other modes ignore it. If your application
+calls `mouse_report()` without `pixel`, programs that turn on `?1016` get no mouse
+reports.
 
 `special_key(code, modifiers=0)` returns the bytes of a special key. The code is the
 character after `~` in `send()`, such as `D` for the Left arrow. The modifiers are the sum
