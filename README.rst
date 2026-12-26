@@ -30,7 +30,7 @@ Features
 - SSH sessions through `asyncssh <https://asyncssh.readthedocs.io>`_
 - Scrollback, text selection, copy and paste, and font zoom
 - 24-bit colors, mouse support for programs, and bracketed paste
-- Six built-in color schemes, and support for your own
+- Seven built-in color schemes, and support for your own
 - A terminal engine that can be used without Qt
 
 Example

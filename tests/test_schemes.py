@@ -47,6 +47,15 @@ def test_basic_colors_come_from_the_file(name):
             assert rgb(scheme.color(index, intense=intense)) == expected
 
 
+def test_breeze_default_colors():
+    scheme = ColorScheme.load_schema(SCHEME_FILES['Breeze'])
+    assert scheme.name == 'Breeze'
+    assert rgb(scheme.foreground()) == (252, 252, 252)
+    assert rgb(scheme.foreground(intense=True)) == (61, 174, 233)
+    assert rgb(scheme.background()) == (35, 38, 39)
+    assert rgb(scheme.background(intense=True)) == (0, 0, 0)
+
+
 @pytest.mark.parametrize('intense', [False, True])
 def test_bright_colors_are_the_intense_basic_colors(scheme, intense):
     for index in range(8):

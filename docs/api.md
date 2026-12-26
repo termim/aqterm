@@ -199,8 +199,9 @@ inside it.
 
 ## Color schemes
 
-The built-in schemes are Monokai, Oxygen, Solarized Dark, Solarized Light, Tango Original,
-and Wolfcore. Without a scheme, the widget uses white text on black.
+The built-in schemes are Breeze, Monokai, Oxygen, Solarized Dark, Solarized Light, Tango
+Original, and Wolfcore. Without a scheme, the widget uses white text on black. In Breeze,
+bold text without its own color is blue, as in Konsole.
 
 ```python
 from aqterm.schemes import ColorScheme
