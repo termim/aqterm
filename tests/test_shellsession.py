@@ -537,6 +537,23 @@ def test_pasted_lines_do_not_run_before_enter(start, monkeypatch):
         window.window.deleteLater()
 
 
+def test_alt_b_moves_back_one_word(start, monkeypatch):
+    monkeypatch.setenv('PS1', 'ready> ')
+    # Only the default keys of bash
+    monkeypatch.setenv('INPUTRC', '/dev/null')
+    window = WidgetWindow(start(BASH + ['-i'], term_size=None).session)
+    try:
+        wait_until(lambda: 'ready>' in window.text())
+        for char in 'echo one two':
+            window.press(QtCore.Qt.Key.Key_unknown, char)
+        window.press(QtCore.Qt.Key.Key_B, 'b', QtCore.Qt.KeyboardModifier.AltModifier)
+        window.type('X')
+        wait_until(lambda: '\none Xtwo\n' in window.text())
+    finally:
+        window.window.close()
+        window.window.deleteLater()
+
+
 def test_shell_sees_the_size_of_the_widget(widget_window):
     widget = widget_window.widget
     size = f'{widget.row_count()} {widget.column_count()}'

@@ -74,3 +74,9 @@ MOUSE_WHEEL_DOWN = 65
 MOUSE_SHIFT = 4
 MOUSE_ALT = 8
 MOUSE_CTRL = 16
+
+# Keys that are held together with a special key, such as an arrow key. Unlike the numbers
+# for the mouse, these are the ones that xterm uses for keys.
+KEY_SHIFT = 1
+KEY_ALT = 2
+KEY_CTRL = 4

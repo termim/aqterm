@@ -102,6 +102,24 @@ can tell it from typed text. A reset turns this off. With and without this mode,
 characters except tab and line breaks are removed from pasted text, and `\r\n` is sent as
 one line break.
 
+## Keys with Shift, Alt, and Ctrl
+
+The keys are sent like in xterm, whatever the terminal type is. `m` is 1, plus 1 for
+Shift, 2 for Alt, and 4 for Ctrl. For example, Ctrl+Left sends `ESC [1;5D`.
+
+| Key                                              | Sent with Shift, Alt, or Ctrl      |
+|--------------------------------------------------|------------------------------------|
+| Arrows, Home, End                                | `ESC [1;mA` to `D`, `H`, `F`       |
+| F1-F4                                            | `ESC [1;mP` to `S`                 |
+| F5-F12, Insert, Delete, Page Up, Page Down       | `ESC [n;m~`, `n` as without them   |
+| Shift+Tab                                        | `ESC [Z`, also with Alt or Ctrl    |
+| Letters and other text, Enter, Backspace, Escape | With Alt: `ESC`, then the same key |
+
+Mode `?1` changes the arrows, Home, and End only without these modifiers.
+
+If Alt with a letter opens a menu of the application, the program does not get the key.
+Press Esc and then the letter instead.
+
 ## Known limitations
 
 These were checked against the code on 2026-12-26.
@@ -144,9 +162,11 @@ Resizing then clears the screen until the program redraws it.
 
 **Input:**
 
-- Alt is not sent to programs: Alt+F arrives as `f`. Press Esc and then the key instead.
-- Ctrl, Shift, and Alt are not sent with special keys, such as the arrow and function
-  keys: Ctrl+Left arrives as Left. Only Shift+Tab is different from Tab.
+- Ctrl+Backspace arrives as Backspace, and Shift+Enter and Ctrl+Enter as Enter.
+- Alt was not tested on Windows and macOS. Text typed with AltGr on Windows, or with
+  Option on macOS, should arrive without `ESC`.
+- On macOS, Qt reports the Command key as Ctrl. Command+Left should therefore arrive as
+  Ctrl+Left, and Ctrl+Left as Left.
 - The horizontal wheel and extra mouse buttons are not sent to programs.
 - The legacy mouse format cannot express positions past column or row 223. Clicks there
   are not sent, and drags and movement without a button stop at 223.

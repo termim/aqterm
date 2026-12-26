@@ -1589,6 +1589,28 @@ class Terminal(object):
                     o += chr(10)
         return self.utf8_encode(o)
 
+    def special_key(self, code: str, modifiers: int = 0) -> bytes:
+        """Return the bytes of a special key that is pressed with modifiers.
+
+        The code is the character that follows "~" in pipe(), such as "A" for the Up key. The
+        modifiers are KEY_ constants. Shift+Tab ("Z") is the same with all modifiers.
+
+        The result is empty if the code is unknown. Send it as is: pipe() would change it.
+        """
+        # Not pipe(), because it may still wait for the rest of a special key code
+        keys = (self.vt100_keyfilter_appkeys if self.vt100_mode_cursorkey
+                else self.vt100_keyfilter_ansikeys)
+        if code == '~' or code not in keys:
+            logger.debug("Ignored an unknown special key")
+            return b''
+        if not modifiers or code == 'Z':
+            return self.utf8_encode(keys[code])
+        # The sequence is ESC [ or ESC O, sometimes a number, and a final character. With
+        # modifiers, it always starts with ESC [, also for application cursor keys.
+        sequence = self.vt100_keyfilter_ansikeys[code]
+        number = sequence[2:-1] or '1'
+        return self.utf8_encode(f'\x1b[{number};{1 + modifiers}{sequence[-1]}')
+
     def mouse_report(self, action: str, button: int, col: int, row: int,
                      modifiers: int = 0) -> bytes:
         """Return the bytes that tell the program about a mouse event.

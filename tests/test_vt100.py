@@ -2555,6 +2555,80 @@ def test_dropped_surrogates_are_logged_without_text(term, caplog):
     assert 'secret' not in caplog.text
 
 
+# Special keys with modifiers
+
+SHIFT, ALT, CTRL = constants.KEY_SHIFT, constants.KEY_ALT, constants.KEY_CTRL
+
+# The numbers of xterm for the modifiers
+MODIFIER_NUMBERS = [
+    (SHIFT, b'2'), (ALT, b'3'), (SHIFT | ALT, b'4'), (CTRL, b'5'), (SHIFT | CTRL, b'6'),
+    (ALT | CTRL, b'7'), (SHIFT | ALT | CTRL, b'8'),
+]
+
+# "m" stands for the number of the modifiers
+MODIFIED_KEYS = {
+    'A': b'\x1b[1;mA', 'B': b'\x1b[1;mB', 'C': b'\x1b[1;mC', 'D': b'\x1b[1;mD',
+    'H': b'\x1b[1;mH', 'F': b'\x1b[1;mF',
+    '1': b'\x1b[5;m~', '2': b'\x1b[6;m~', '3': b'\x1b[2;m~', '4': b'\x1b[3;m~',
+    'a': b'\x1b[1;mP', 'b': b'\x1b[1;mQ', 'c': b'\x1b[1;mR', 'd': b'\x1b[1;mS',
+    'e': b'\x1b[15;m~', 'f': b'\x1b[17;m~', 'g': b'\x1b[18;m~', 'h': b'\x1b[19;m~',
+    'i': b'\x1b[20;m~', 'j': b'\x1b[21;m~', 'k': b'\x1b[23;m~', 'l': b'\x1b[24;m~',
+}
+
+cursor_key_modes = pytest.mark.parametrize('mode', [b'\x1b[?1l', b'\x1b[?1h'])
+
+
+def test_all_special_keys_are_tested(term):
+    assert MODIFIED_KEYS.keys() | {'Z', '~'} == term.vt100_keyfilter_ansikeys.keys()
+    assert MODIFIED_KEYS.keys() | {'Z', '~'} == term.vt100_keyfilter_appkeys.keys()
+
+
+@cursor_key_modes
+@pytest.mark.parametrize('modifiers, number', MODIFIER_NUMBERS)
+def test_special_keys_with_modifiers(term, mode, modifiers, number):
+    term.write(mode)
+    sent = {code: term.special_key(code, modifiers) for code in MODIFIED_KEYS}
+    assert sent == {code: keys.replace(b'm', number) for code, keys in MODIFIED_KEYS.items()}
+
+
+@cursor_key_modes
+@pytest.mark.parametrize('code', [*MODIFIED_KEYS, 'Z'])
+def test_special_keys_without_modifiers(term, mode, code):
+    term.write(mode)
+    assert term.special_key(code) == term.pipe('~' + code) != b''
+
+
+@cursor_key_modes
+@pytest.mark.parametrize('modifiers', range(8))
+def test_backtab_ignores_modifiers(term, mode, modifiers):
+    term.write(mode)
+    assert term.special_key('Z', modifiers) == b'\x1b[Z'
+
+
+@pytest.mark.parametrize('modifiers', [0, CTRL])
+@pytest.mark.parametrize('code', ['~', '?', '', 'AB'])
+def test_unknown_special_keys_are_ignored(term, caplog, code, modifiers):
+    caplog.set_level('DEBUG')
+    assert term.special_key(code, modifiers) == b''
+    # The message must not contain the code
+    assert [record.args for record in caplog.records] == [()]
+    assert 'unknown special key' in caplog.text
+
+
+@pytest.mark.parametrize('modifiers', [0, SHIFT])
+def test_special_keys_do_not_break_an_unfinished_key_code(term, modifiers):
+    assert term.pipe('~') == b''
+    term.special_key('B', modifiers)
+    assert term.pipe('A') == b'\x1b[A'
+
+
+def test_known_special_keys_are_not_logged(term, caplog):
+    caplog.set_level('DEBUG')
+    term.special_key('A')
+    term.special_key('A', CTRL)
+    assert caplog.records == []
+
+
 # Alternate scroll mode
 
 SCROLL_OFF = b'\x1b[?1007l'

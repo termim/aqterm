@@ -15,6 +15,11 @@
 | Drag with the left button | Select text and copy it to the primary selection   |
 | Double-click              | Select a word and copy it to the primary selection |
 
+Other keys go to the program, also with Alt, and special keys also with Shift or Ctrl. For
+example, Alt+B moves back one word in `bash`, and Shift+Page Up does not scroll through
+the history. If Alt with a letter opens a menu of your application, the menu gets the key.
+[Terminal support](terminal-support.md#keys-with-shift-alt-and-ctrl) lists what is sent.
+
 While a program uses the mouse, clicks, drags, and the wheel go to that program. Programs
 that ask for it also get movement without a pressed button. Hold Shift to use the mouse as
 in the table. Ctrl+mouse wheel always zooms. While you are scrolled back in the history,
@@ -258,6 +263,16 @@ The action is `'press'`, `'release'`, or `'move'`. A move with a button is a dra
 movement without a button, use `constants.MOUSE_NONE`. A wheel step is a press without a
 release. The column and row start at 0. The result is empty if the program did not ask for
 the event, or if the legacy format cannot express the position of a press.
+
+`special_key(code, modifiers=0)` returns the bytes of a special key. The code is the
+character after `~` in `send()`, such as `D` for the Left arrow. The modifiers are the sum
+of `constants.KEY_SHIFT`, `KEY_ALT`, and `KEY_CTRL`. Send the bytes unchanged. The result
+is empty if the code is unknown.
+
+```python
+term.special_key('D')                       # b'\x1b[D'
+term.special_key('D', constants.KEY_CTRL)   # b'\x1b[1;5D'
+```
 
 `scroll_keys(lines)` returns the arrow keys that scroll a full-screen program. Negative
 numbers mean up. The result is empty on the main screen, or if the program turned off mode

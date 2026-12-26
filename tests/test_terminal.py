@@ -1,6 +1,7 @@
 import re
 import sys
 import time
+import types
 
 import pytest
 from qtpy import QtCore, QtGui, QtTest, QtWidgets
@@ -694,19 +695,19 @@ def test_zoom_keys(widget, session, key, modifiers, text, change):
     assert session.written == []
 
 
-@pytest.mark.parametrize('key, modifiers, text', [
-    ('Key_Plus', SHIFT, '+'), ('Key_Plus', KEYPAD, '+'), ('Key_Minus', KEYPAD, '-'),
-    ('Key_Plus', CTRL | ALT, '+'), ('Key_Minus', CTRL | ALT, '-'),
+@pytest.mark.parametrize('key, modifiers, expected', [
+    ('Key_Plus', SHIFT, b'+'), ('Key_Plus', KEYPAD, b'+'), ('Key_Minus', KEYPAD, b'-'),
+    ('Key_Plus', CTRL | ALT, b'\x1b+'), ('Key_Minus', CTRL | ALT, b'\x1b-'),
     # Ctrl+Shift+- on US keyboards is Ctrl+_, which means undo in bash
-    ('Key_Underscore', CTRL | SHIFT, '\x1f'),
-    ('Key_Minus', CTRL | SHIFT | KEYPAD, '-'),
+    ('Key_Underscore', CTRL | SHIFT, b'\x1f'),
+    ('Key_Minus', CTRL | SHIFT | KEYPAD, b'-'),
 ])
-def test_other_plus_and_minus_keys_are_sent(widget, session, key, modifiers, text):
+def test_other_plus_and_minus_keys_are_sent(widget, session, key, modifiers, expected):
     size = widget.font().pointSize()
     session.written.clear()
-    press(widget, getattr(QtCore.Qt.Key, key), text, modifiers)
+    press(widget, getattr(QtCore.Qt.Key, key), expected[-1:].decode(), modifiers)
     assert widget.font().pointSize() == size
-    assert session.written == [text.encode()]
+    assert session.written == [expected]
 
 
 @pytest.mark.parametrize('zoom', ['zoom_in', 'zoom_out'])
@@ -741,6 +742,201 @@ def test_backtab_with_application_cursor_keys(widget, session):
     show(widget, b'\x1b[?1h')
     press(widget, Key.Key_Backtab, '', QtCore.Qt.KeyboardModifier.ShiftModifier)
     assert session.written == [b'\x1b[Z']
+
+
+# Keys with modifiers
+
+def set_platform(monkeypatch, name):
+    monkeypatch.setattr('aqterm.terminal.sys', types.SimpleNamespace(platform=name))
+
+
+@pytest.mark.parametrize('mode', [b'\x1b[?1l', b'\x1b[?1h'])
+@pytest.mark.parametrize('key, text, modifiers, expected', [
+    (Key.Key_Up, '', SHIFT, b'\x1b[1;2A'),
+    (Key.Key_Left, '', CTRL, b'\x1b[1;5D'),
+    (Key.Key_Left, '', CTRL | KEYPAD, b'\x1b[1;5D'),
+    (Key.Key_Right, '', ALT, b'\x1b[1;3C'),
+    (Key.Key_Home, '', SHIFT | ALT | CTRL, b'\x1b[1;8H'),
+    (Key.Key_End, '', SHIFT | CTRL, b'\x1b[1;6F'),
+    (Key.Key_F1, '', SHIFT, b'\x1b[1;2P'),
+    (Key.Key_F4, '', ALT, b'\x1b[1;3S'),
+    (Key.Key_F5, '', SHIFT, b'\x1b[15;2~'),
+    (Key.Key_F12, '', CTRL | ALT, b'\x1b[24;7~'),
+    (Key.Key_Insert, '', SHIFT, b'\x1b[2;2~'),
+    (Key.Key_Delete, '\x7f', CTRL, b'\x1b[3;5~'),
+    (Key.Key_PageUp, '', SHIFT, b'\x1b[5;2~'),
+    (Key.Key_PageDown, '', SHIFT, b'\x1b[6;2~'),
+    (Key.Key_Backtab, '', SHIFT | ALT, b'\x1b[Z'),
+])
+def test_special_keys_with_modifiers(widget, session, mode, key, text, modifiers, expected):
+    show(widget, mode)
+    press(widget, key, text, modifiers)
+    assert session.written == [expected]
+
+
+@pytest.mark.parametrize('mode, expected', [
+    (b'\x1b[?1l', b'\x1b[A'), (b'\x1b[?1h', b'\x1bOA'),
+])
+@pytest.mark.parametrize('modifiers', [
+    KEYPAD, QtCore.Qt.KeyboardModifier.MetaModifier,
+])
+def test_keypad_and_meta_do_not_change_special_keys(widget, session, mode, expected, modifiers):
+    show(widget, mode)
+    press(widget, Key.Key_Up, '', modifiers)
+    assert session.written == [expected]
+
+
+@pytest.mark.parametrize('key, text, modifiers, expected', [
+    (Key.Key_F, 'f', ALT, b'\x1bf'),
+    (Key.Key_F, 'F', ALT | SHIFT, b'\x1bF'),
+    (Key.Key_F, '\x06', ALT | CTRL, b'\x1b\x06'),
+    (Key.Key_Eacute, '\u00e9', ALT, b'\x1b\xc3\xa9'),
+    (Key.Key_AsciiTilde, '~', ALT, b'\x1b~'),
+    (Key.Key_N, '~', ALT, b'\x1b~'),
+    (Key.Key_Backspace, '\x08', ALT, b'\x1b\x7f'),
+    (Key.Key_Return, '\r', ALT, b'\x1b\r'),
+    (Key.Key_Escape, '\x1b', ALT, b'\x1b\x1b'),
+    # These are the same as without modifiers
+    (Key.Key_Backspace, '\x7f', CTRL, b'\x7f'),
+    (Key.Key_Return, '\r', SHIFT, b'\r'),
+    (Key.Key_Return, '\r', CTRL, b'\r'),
+])
+def test_other_keys_with_modifiers(widget, session, monkeypatch, key, text, modifiers, expected):
+    set_platform(monkeypatch, 'linux')
+    press(widget, key, text, modifiers)
+    assert session.written == [expected]
+
+
+def test_alt_backspace_sends_bs_if_the_program_wants_it(widget, session):
+    show(widget, b'\x1b[?67h')
+    press(widget, Key.Key_Backspace, '\x08', ALT)
+    assert session.written == [b'\x1b\x08']
+
+
+def test_alt_enter_in_new_line_mode(widget, session):
+    show(widget, b'\x1b[20h')
+    press(widget, Key.Key_Return, '\r', ALT)
+    assert session.written == [b'\x1b\r\n']
+
+
+def test_alt_with_a_lone_surrogate_sends_nothing(widget, session):
+    # PyQt6 passes this text on, but PySide6 does not
+    press(widget, Key.Key_unknown, '\ud83d', ALT)
+    assert session.written == []
+
+
+@pytest.mark.parametrize('platform, modifiers', [
+    # Windows reports AltGr as Ctrl+Alt
+    ('win32', CTRL | ALT), ('win32', CTRL | ALT | SHIFT),
+    # Option
+    ('darwin', ALT), ('darwin', ALT | SHIFT),
+])
+@pytest.mark.parametrize('key, text, control', [
+    (Key.Key_AsciiTilde, '~', False), (Key.Key_N, '~', False), (Key.Key_At, '@', False),
+    (Key.Key_E, '\u20ac', False), (Key.Key_Space, '\u00a0', False),   # no-break space
+    (Key.Key_F, '\x06', True), (Key.Key_Backspace, '\x7f', True),
+    (Key.Key_Return, '\r', True), (Key.Key_Escape, '\x1b', True),
+])
+def test_alt_that_types_other_characters(widget, session, monkeypatch, platform, modifiers,
+                                         key, text, control):
+    set_platform(monkeypatch, platform)
+    press(widget, key, text, modifiers)
+    assert session.written == [(b'\x1b' if control else b'') + text.encode()]
+
+
+def test_alt_without_ctrl_sends_escape_on_windows(widget, session, monkeypatch):
+    set_platform(monkeypatch, 'win32')
+    press(widget, Key.Key_F, 'f', ALT)
+    assert session.written == [b'\x1bf']
+
+
+@pytest.mark.parametrize('platform', ['win32', 'darwin'])
+def test_special_keys_with_alt_are_the_same_everywhere(widget, session, monkeypatch, platform):
+    set_platform(monkeypatch, platform)
+    press(widget, Key.Key_Left, '', CTRL | ALT)
+    press(widget, Key.Key_F5, '', ALT)
+    assert session.written == [b'\x1b[1;7D', b'\x1b[15;3~']
+
+
+@pytest.mark.parametrize('entry, modifiers, expected', [
+    ('~Aab', CTRL, b'\x1b[Aab'), ('ls', ALT, b'\x1bls'), ('~~', CTRL, b'~'), ('~', CTRL, b''),
+])
+def test_changed_keymap(widget, session, monkeypatch, entry, modifiers, expected):
+    monkeypatch.setattr(widget, 'keymap', {Key.Key_F5: entry})
+    press(widget, Key.Key_F5, '', modifiers)
+    assert b''.join(session.written) == expected
+
+
+@pytest.mark.parametrize('method, expected', [
+    ('send', ['a', '~~', '~A', '\x7f', '\x03']), ('send_text', ['a', '~', '\x03']),
+])
+def test_subclass_can_override_sending(window, session, method, expected):
+    sent = []
+
+    def override(self, text):
+        sent.append(text)
+        getattr(TerminalWidget, method)(self, text)
+
+    widget = type('Subclass', (TerminalWidget,), {method: override})(session, parent=window)
+    press(widget, Key.Key_A, 'a')
+    press(widget, Key.Key_N, '~')
+    press(widget, Key.Key_Up)
+    press(widget, Key.Key_Backspace, '\x08')
+    press(widget, Key.Key_C, '\x03', CTRL)
+    assert sent == expected
+    assert session.written == [b'a', b'~', b'\x1b[A', b'\x7f', b'\x03']
+
+
+@pytest.mark.parametrize('key, text, modifiers, expected', [
+    (Key.Key_Backtab, '', SHIFT, b'\x1b[Z'), (Key.Key_Left, '', CTRL, b'\x1b[1;5D'),
+    (Key.Key_F, 'f', ALT, b'\x1bf'),
+])
+def test_overridden_send_does_not_see_keys_with_modifiers(window, session, monkeypatch, key,
+                                                          text, modifiers, expected):
+    # send() has no way to express these keys
+    set_platform(monkeypatch, 'linux')
+    sent = []
+
+    class Subclass(TerminalWidget):
+        def send(self, s):
+            sent.append(s)
+            super().send(s)
+
+    press(Subclass(session, parent=window), key, text, modifiers)
+    assert sent == []
+    assert session.written == [expected]
+
+
+def test_alt_opens_a_menu_of_the_application(qapp, session):
+    window = QtWidgets.QMainWindow()
+    try:
+        widget = TerminalWidget(session, parent=window)
+        window.setCentralWidget(widget)
+        menu = window.menuBar().addMenu('&Options')
+        menu.addAction('Font')
+        opened = []
+        menu.aboutToShow.connect(lambda: opened.append(True))
+        window.show()
+        window.activateWindow()
+        widget.setFocus()
+        QtWidgets.QApplication.processEvents()
+        assert widget.hasFocus()
+        press(widget, Key.Key_F, 'f', ALT)
+        assert (opened, session.written) == ([], [b'\x1bf'])
+        press(widget, Key.Key_O, 'o', ALT)
+        assert (opened, session.written) == ([True], [b'\x1bf'])
+        menu.close()
+    finally:
+        window.close()
+        window.deleteLater()
+
+
+def test_sent_keys_are_not_logged(widget, caplog):
+    caplog.set_level('DEBUG')
+    caplog.clear()
+    press(widget, Key.Key_F, 'f', ALT)
+    press(widget, Key.Key_Left, '', CTRL)
+    assert caplog.records == []
 
 
 # Debug output

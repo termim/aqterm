@@ -11,7 +11,9 @@ import collections
 import functools
 import logging
 import math
+import sys
 import time
+import unicodedata
 
 logger = logging.getLogger(__name__)
 
@@ -660,19 +662,60 @@ class TerminalWidget(QtWidgets.QWidget):
         else:
             if self.scrollBar.maximum() != self._history_index:
                 self.scrollBar.setValue(self.scrollBar.maximum())
-            # Special keys may also have a text, such as "\x7f" for Delete
-            s = self.keymap.get(key)
-            if s:
-                self.send(s)
-            elif text:
-                self.send_text(text)
-            elif DEBUG:
-                names = [k.name for k in QtCore.Qt.Key if k == key]
-                logger.debug("Unknown key combination: modifiers %s, key %s %s",
-                             modifiers, key, names)
+            self._send_key(key, modifiers, text)
         event.accept()
         if key in (QtCore.Qt.Key.Key_Enter, QtCore.Qt.Key.Key_Return):
             self.return_pressed.emit()
+
+    def _send_key(self, key, modifiers, text):
+        # Special keys may also have a text, such as "\x7f" for Delete
+        s = self.keymap.get(key)
+        # Applications can change the keymap, so other entries can have any text
+        is_key_code = s and len(s) == 2 and s[0] == "~" and s != "~~"
+        held = self._sum_modifiers(modifiers, constants.KEY_SHIFT, constants.KEY_ALT,
+                                   constants.KEY_CTRL)
+        if is_key_code and held:
+            self._write(self.terminal.special_key(s[1], held))
+        elif self._alt_sends_escape(modifiers, s or text):
+            data = self.terminal.pipe(s or text.replace("~", "~~"))
+            if data:
+                self._write(b"\x1b" + data)
+        # Subclasses may override send() and send_text() to see these keys
+        elif s:
+            self.send(s)
+        elif text:
+            self.send_text(text)
+        elif DEBUG:
+            names = [k.name for k in QtCore.Qt.Key if k == key]
+            logger.debug("Unknown key combination: modifiers %s, key %s %s",
+                         modifiers, key, names)
+
+    @staticmethod
+    def _sum_modifiers(modifiers, shift, alt, ctrl):
+        """Return the sum of the given numbers for the modifiers that are held."""
+        result = 0
+        if modifiers & QtCore.Qt.KeyboardModifier.ShiftModifier:
+            result += shift
+        if modifiers & QtCore.Qt.KeyboardModifier.AltModifier:
+            result += alt
+        if modifiers & QtCore.Qt.KeyboardModifier.ControlModifier:
+            result += ctrl
+        return result
+
+    @staticmethod
+    def _alt_sends_escape(modifiers, text):
+        """Return True if Alt is held, and not only to type another character."""
+        if not text or not modifiers & QtCore.Qt.KeyboardModifier.AltModifier:
+            return False
+        # Not isprintable(), which is also False for a no-break space
+        if any(unicodedata.category(char) == "Cc" for char in text):
+            return True
+        if sys.platform == "darwin":
+            # Option types other characters
+            return False
+        # Windows reports AltGr as Ctrl+Alt
+        ctrl = modifiers & QtCore.Qt.KeyboardModifier.ControlModifier
+        return not (sys.platform == "win32" and ctrl)
 
     def _wheel_steps(self, event):
         """Return the number of full wheel steps, positive for up, and keep the rest."""
@@ -759,17 +802,9 @@ class TerminalWidget(QtWidgets.QWidget):
         col, row = self._pixel2cell(math.floor(pos.x()), math.floor(pos.y()))
         return (max(0, min(col, self.terminal.w - 1)), max(0, min(row, self.terminal.h - 1)))
 
-    @staticmethod
-    def _mouse_modifiers(event):
-        modifiers = event.modifiers()
-        result = 0
-        if modifiers & QtCore.Qt.KeyboardModifier.ShiftModifier:
-            result += constants.MOUSE_SHIFT
-        if modifiers & QtCore.Qt.KeyboardModifier.AltModifier:
-            result += constants.MOUSE_ALT
-        if modifiers & QtCore.Qt.KeyboardModifier.ControlModifier:
-            result += constants.MOUSE_CTRL
-        return result
+    def _mouse_modifiers(self, event):
+        return self._sum_modifiers(event.modifiers(), constants.MOUSE_SHIFT,
+                                   constants.MOUSE_ALT, constants.MOUSE_CTRL)
 
     def _send_mouse_report(self, report):
         # The session can end during a drag. _write() would log each movement then.

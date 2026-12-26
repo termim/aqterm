@@ -36,8 +36,17 @@ Output:  shell -> SSH -> SSHClientSession.dataReceived, or
          -> Terminal.dump()          get styled lines
          -> repaint
 
-Input:   key press -> TerminalWidget.send(text) or send_text(text)
-         -> Terminal.pipe(text)      translate keys to bytes
+Input:   key press, or text from the application
+         -> TerminalWidget.send(text) or send_text(text)
+         -> Terminal.pipe(text)      translate special key codes, encode the text
+         -> session.write(bytes) -> SSH or local terminal -> shell
+
+         Arrows, function keys, and similar, with Shift, Alt, or Ctrl:
+         -> Terminal.special_key(code, modifiers)  get the key as bytes
+         -> session.write(bytes) -> SSH or local terminal -> shell
+
+         Other keys with Alt, unless Alt only types another character:
+         -> Terminal.pipe(text)      the widget puts ESC before the bytes
          -> session.write(bytes) -> SSH or local terminal -> shell
 
 Paste:   Ctrl+Shift+V or middle-click
