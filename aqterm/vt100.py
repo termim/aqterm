@@ -50,6 +50,8 @@ class Terminal(object):
 
     # Legacy mouse reports send 32 plus the column or row as one byte
     LEGACY_MOUSE_LIMIT = 223
+    # With mode ?1005, they send it as a UTF-8 character of at most two bytes
+    UTF8_MOUSE_LIMIT = 2015
 
     # Characters that paste() removes: control characters except tab, line feed, and carriage
     # return, because they could end the paste or run commands, and lone surrogates, which
@@ -220,6 +222,9 @@ class Terminal(object):
         self.vt100_mode_mouse = 0
         # Number of changes of this mode, so that the widget notices each new program
         self.mouse_mode_changes = 0
+        # Format of the mouse reports: 0 for legacy, 1005 for UTF-8, 1006 for SGR, or 1015 for
+        # urxvt. A reset compares this too.
+        self.vt100_mode_mouse_format = 0
         # Whether the program wants markers around pasted text. A reset compares this too.
         self.vt100_mode_bracketed_paste = False
         # Whether the wheel sends arrow keys on the alternate screen. A reset turns this on,
@@ -272,7 +277,7 @@ class Terminal(object):
         self.vt100_mode_cursor = True
         self.vt100_mode_backspace = False
         self._set_mouse_tracking(0)
-        self.vt100_mode_mouse_sgr = False
+        self._set_mouse_format(0)
         self._set_bracketed_paste(False)
         self._set_alternate_scroll(True)
         # Init SCP state
@@ -872,9 +877,14 @@ class Terminal(object):
             elif m in ('?1000', '?1002', '?1003'):
                 # Mouse tracking. The last mode applies, and resetting any turns it off.
                 self._set_mouse_tracking(int(m[1:]) if state else 0)
-            elif m == '?1006':
-                # SGR format for mouse reports
-                self.vt100_mode_mouse_sgr = state
+            elif m in ('?1005', '?1006', '?1015'):
+                # Format of mouse reports. The last mode applies, and resetting another one
+                # changes nothing.
+                mode = int(m[1:])
+                if state:
+                    self._set_mouse_format(mode)
+                elif self.vt100_mode_mouse_format == mode:
+                    self._set_mouse_format(0)
             elif m == '?1007':
                 # Alternate scroll mode: the wheel sends arrow keys on the alternate screen
                 self._set_alternate_scroll(state)
@@ -926,6 +936,11 @@ class Terminal(object):
             logger.debug("Mouse tracking mode is now %d", mode)
             self.mouse_mode_changes += 1
         self.vt100_mode_mouse = mode
+
+    def _set_mouse_format(self, mode: int) -> None:
+        if mode != self.vt100_mode_mouse_format:
+            logger.debug("Mouse report format is now %d", mode)
+        self.vt100_mode_mouse_format = mode
 
     def _set_bracketed_paste(self, state: bool) -> None:
         if state != self.vt100_mode_bracketed_paste:
@@ -1619,7 +1634,7 @@ class Terminal(object):
         constants. A move is a drag, or a movement without a button if the button is
         MOUSE_NONE. The column and row start at 0, and are limited to the screen.
 
-        The result is empty if the program does not want the event, or if the legacy format
+        The result is empty if the program does not want the event, or if the format
         cannot express the position of a press. Send it as is: pipe() would change it.
         """
         if not self.vt100_mode_mouse:
@@ -1629,16 +1644,23 @@ class Terminal(object):
         x = max(0, min(col, self.w - 1)) + 1
         y = max(0, min(row, self.h - 1)) + 1
         code = button + modifiers + (32 if action == 'move' else 0)
-        if self.vt100_mode_mouse_sgr:
+        if self.vt100_mode_mouse_format == 1006:
             return b'\x1b[<%d;%d;%d%c' % (code, x, y, b'm' if action == 'release' else b'M')
 
-        limit = self.LEGACY_MOUSE_LIMIT
+        if action == 'release':
+            # The other formats do not tell which button was released
+            code = 3 + modifiers
+        if self.vt100_mode_mouse_format == 1015:
+            return b'\x1b[%d;%d;%dM' % (32 + code, x, y)
+
+        utf8 = self.vt100_mode_mouse_format == 1005
+        limit = self.UTF8_MOUSE_LIMIT if utf8 else self.LEGACY_MOUSE_LIMIT
         if action == 'press' and max(x, y) > limit:
             return b''
-        if action == 'release':
-            # This format does not tell which button was released
-            code = 3 + modifiers
-        return b'\x1b[M' + bytes([32 + code, 32 + min(x, limit), 32 + min(y, limit)])
+        values = [32 + code, 32 + min(x, limit), 32 + min(y, limit)]
+        if utf8:
+            return b'\x1b[M' + self.utf8_encode(''.join(map(chr, values)))
+        return b'\x1b[M' + bytes(values)
 
     def _wants_mouse_move(self, button: int) -> bool:
         if self.vt100_mode_mouse == 1002:
