@@ -1,3 +1,4 @@
+import itertools
 import re
 import sys
 import time
@@ -342,6 +343,41 @@ def test_double_click_on_wide_characters(widget, clipboard, col):
     show(widget, ('\u4e2d' * 50).encode())
     double_click(widget, *cell_center(widget, col, 0))
     assert '\u4e2d' in clipboard.content
+
+
+@pytest.mark.parametrize('col, word, columns', [
+    (1, 'one', (0, 3)), (4, '\u4e2d\u6587\u5b57', (4, 10)), (5, '\u4e2d\u6587\u5b57', (4, 10)),
+    (9, '\u4e2d\u6587\u5b57', (4, 10)), (11, 'two', (11, 14)),
+])
+def test_double_click_next_to_wide_characters(widget, clipboard, col, word, columns):
+    show(widget, 'one \u4e2d\u6587\u5b57 two'.encode())
+    double_click(widget, *cell_center(widget, col, 0))
+    assert clipboard.content == word
+    assert widget._selection == [(columns[0], 0, columns[1], 1)]
+
+
+@pytest.mark.parametrize('start, end, text, columns', [
+    (2, 4, '\u4e2d', (2, 4)), (4, 8, '\u6587cd', (4, 8)), (0, 2, 'ab', (0, 2)),
+    # Half of a character selects all of it
+    (3, 4, '\u4e2d', (2, 4)), (2, 3, '\u4e2d', (2, 4)), (3, 5, '\u4e2d\u6587', (2, 6)),
+    (5, 1, 'b\u4e2d\u6587', (1, 6)),
+])
+def test_selecting_wide_characters(widget, clipboard, start, end, text, columns):
+    show(widget, 'ab\u4e2d\u6587cd'.encode())
+    y = widget._char_height // 4
+    drag(widget, (start * widget._char_width, y), (end * widget._char_width, y))
+    assert clipboard.content == text
+    assert widget._selection == [(columns[0], 0, columns[1], 1)]
+    assert widget.text(widget._selection[0]) == [text]
+
+
+def test_selecting_wide_characters_in_two_rows(widget, clipboard):
+    show(widget, 'ab\u4e2d\u6587\r\nx\u5b57\u4e2dd'.encode())
+    width, height = widget._char_width, widget._char_height
+    drag(widget, (3 * width, 1), (4 * width, 2 * height - 1))
+    first, second = clipboard.content.split('\n')
+    assert (first.rstrip(), second) == ('\u4e2d\u6587', 'x\u5b57\u4e2d')
+    assert widget._selection[0][0] == 2 and widget._selection[-1][2] == 5
 
 
 @pytest.mark.parametrize('from_y, to_y', [(-4, -1), (-1, -4), (-2, -2)])
@@ -696,6 +732,137 @@ def test_painted_separators_line_up(widget, size):
     offsets = {strongest_pixel(widget, image, col, row)
                for row in (1, 3) for col in range(3, 96, 4)}
     assert len(offsets) == 1
+
+
+@pytest.mark.parametrize('size', FONT_SIZES)
+def test_text_after_wide_characters_lines_up(widget, size):
+    widget.setFont(font_of_size(widget, size))
+    resize(widget, 16 + 100 * widget._char_width, 10 * widget._char_height)
+    # All three lines have a separator in every fifth column
+    lines = ['abcd|' * 16, 'a\u4e2db|' * 16, '\x1b[31m\u4e2d\U0001f600\x1b[39m|' * 16]
+    show(widget, ('\r\n'.join(lines) + '\r\n').encode())
+    image = widget.grab().toImage()
+    offsets = {strongest_pixel(widget, image, col, row)
+               for row in range(3) for col in range(4, 80, 5)}
+    assert len(offsets) == 1
+
+
+def test_wide_characters_are_centered(widget):
+    widget.setFont(font_of_size(widget, 32))
+    show(widget, '\u4e2d\r\n'.encode())
+    image = widget.grab().toImage()
+    background = widget.backgroundColor().getRgb()
+    width = 2 * widget._char_width
+    # This character is symmetric
+    painted = [x for x in range(width)
+               if any(image.pixelColor(x, y).getRgb() != background
+                      for y in range(widget._char_height))]
+    left, right = painted[0], width - 1 - painted[-1]
+    assert abs(left - right) <= 4
+
+
+@pytest.mark.parametrize('sgr', ['8', '8;4', '8;7'])
+@pytest.mark.parametrize('char', ['\u4e2d', '\u231a', '\U0001f600'])
+def test_hidden_wide_characters_are_not_painted(widget, sgr, char):
+    # Emoji have their own colors, so the text color does not hide them
+    show(widget, ('\x1b[%sm%s\x1b[m\r\n' % (sgr, char)).encode())
+    image = widget.grab().toImage()
+    colors = {image.pixelColor(x, y).getRgb() for x in range(2 * widget._char_width)
+              for y in range(widget._char_height)}
+    assert len(colors) == 1
+
+
+def test_mouse_and_cursor_reports_agree_after_wide_characters(widget, session):
+    show(widget, '\x1b[?1000;1006h\u4e2d\U0001f600\x1b[6n\x1b[41m \x1b[m\r\n'.encode())
+    image = widget.grab().toImage()
+    red = widget.scheme.color(1).getRgb()
+    x = next(x for x in range(widget.width()) if image.pixelColor(x, 1).getRgb() == red)
+    QtWidgets.QApplication.sendEvent(
+        widget, mouse_event(QtCore.QEvent.Type.MouseButtonPress, x + 1, 1))
+    assert session.written == [b'\x1b[1;5R', b'\x1b[<0;5;1M']
+
+
+@pytest.mark.parametrize('size', FONT_SIZES)
+@pytest.mark.parametrize('char', ['\u4e2d', '\U0001f600'], ids=['chinese', 'emoji'])
+def test_wide_characters_are_on_the_baseline(widget, size, char):
+    widget.setFont(font_of_size(widget, size))
+    show(widget, (char + '\r\n').encode())
+    cells = QtCore.QRect(0, 0, 2 * widget._char_width, widget._char_height)
+    style = next(item for item in widget._screen[0] if not isinstance(item, str))
+    color, background, font = widget.mapToStyle(*style)
+    assert color != background
+    expected = QtGui.QImage(cells.size(), QtGui.QImage.Format.Format_RGB32)
+    expected.fill(background)
+    painter = QtGui.QPainter(expected)
+    painter.setFont(font)
+    painter.setPen(color)
+    offset = (cells.width() - QtGui.QFontMetricsF(font).horizontalAdvance(char)) / 2
+    painter.drawText(QtCore.QPointF(offset, painter.fontMetrics().ascent()), char)
+    painter.end()
+
+    def painted_rows(image):
+        return [y for y in range(cells.height())
+                if any(image.pixelColor(x, y) != background for x in range(cells.width()))]
+
+    # The edges can be smoothed in another way, so the pixels are not always the same
+    assert painted_rows(expected)
+    assert painted_rows(widget.grab(cells).toImage()) == painted_rows(expected)
+
+
+def test_wide_characters_look_the_same_after_other_fonts(widget):
+    # Some of the work for painting a character is kept for the next time
+    def pictures():
+        for sgr in ('0', '1', '4', '1;4;31'):
+            show(widget, ('\x1bc\x1b[%sm\u4e2d\U0001f600\x1b[m\r\n' % sgr).encode())
+            yield widget.grab().toImage()
+
+    font = widget.font()
+    before = list(pictures())
+    assert all(a != b for a, b in itertools.combinations(before, 2))
+    widget.setFont(font_of_size(widget, 20))
+    assert all(a != b for a, b in zip(pictures(), before))
+    widget.setFont(font)
+    assert list(pictures()) == before
+
+
+def test_number_of_prepared_characters_is_limited(widget, monkeypatch):
+    monkeypatch.setattr(TerminalWidget, 'MAX_PREPARED_CHARACTERS', 20)
+    show(widget, ''.join(map(chr, range(0x4e00, 0x4e00 + 100))).encode())
+    assert 0 < len(widget._prepared_characters) <= 20
+
+
+def test_background_of_wide_characters_fills_two_cells(widget):
+    # Hidden text only shows its background
+    show(widget, '\x1b[44;8m\u4e2d\u6587\x1b[m\r\n'.encode())
+    image = widget.grab().toImage()
+    blue = widget.scheme.color(4).getRgb()
+    colors = [image.pixelColor(x, widget._char_height // 2).getRgb()
+              for x in range(5 * widget._char_width)]
+    assert colors == [blue] * 4 * widget._char_width + (
+        [widget.backgroundColor().getRgb()] * widget._char_width)
+
+
+@pytest.mark.parametrize('size', FONT_SIZES)
+def test_underline_of_wide_characters_has_no_gaps(widget, size):
+    widget.setFont(font_of_size(widget, size))
+    show(widget, '\x1b[4m    \r\n\u4e2d\u6587\x1b[m\r\n'.encode())
+    image = widget.grab().toImage()
+    background = widget.backgroundColor().getRgb()
+
+    def underlines(row):
+        """Return the pixel rows that are painted in all four columns."""
+        return [y for y in range(widget._char_height)
+                if all(image.pixelColor(x, row * widget._char_height + y).getRgb() != background
+                       for x in range(4 * widget._char_width))]
+
+    assert underlines(0) and underlines(1) == underlines(0)
+
+
+@pytest.mark.parametrize('col, cells', [(1, 1), (2, 2), (3, 1), (4, 1), (9, 1)])
+def test_cursor_covers_a_wide_character(widget, col, cells):
+    show(widget, ('a\u4e2db\x1b[%dG' % col).encode())
+    assert widget._cursor_rect.x() == (col - 1) * widget._char_width
+    assert widget._cursor_rect.width() == cells * widget._char_width
 
 
 CTRL = QtCore.Qt.KeyboardModifier.ControlModifier

@@ -9,6 +9,7 @@
 
 import collections
 import functools
+import itertools
 import logging
 import math
 import sys
@@ -21,7 +22,7 @@ from qtpy import QtGui, QtCore, QtWidgets
 
 from aqterm import constants
 from aqterm.schemes import ColorScheme
-from aqterm.vt100 import Terminal
+from aqterm.vt100 import Terminal, is_wide, text_width
 
 DEBUG = False
 
@@ -86,6 +87,8 @@ class TerminalWidget(QtWidgets.QWidget):
     # Reading pauses above the first number of waiting bytes, and resumes below the second
     PAUSE_SIZE = 32 * 1024
     RESUME_SIZE = 8 * 1024
+    # Number of wide characters that are kept ready for painting
+    MAX_PREPARED_CHARACTERS = 4096
 
     def __init__(self, session, scheme = None, parent=None, keep_text_on_resize=True,
                  mouse_reporting=True, alternate_scroll=True):
@@ -110,6 +113,9 @@ class TerminalWidget(QtWidgets.QWidget):
         self._cursor_row = 0
         self._press_pos = None
         self._selection = None
+        # Wide characters that are ready for painting, by font and character. Each value is
+        # the QStaticText, its width, and the distance from its top to its baseline.
+        self._prepared_characters = {}
         # Send the mouse to programs that ask for it. This can be changed at any time.
         self.mouse_reporting = mouse_reporting
         # Let the wheel send arrow keys to full-screen programs that do not ask for the mouse.
@@ -498,12 +504,19 @@ class TerminalWidget(QtWidgets.QWidget):
         # difference to each character, so that text stays aligned with the cells.
         exact_width = QtGui.QFontMetricsF(self.font()).horizontalAdvance('M')
         self._letter_spacing = self._char_width - exact_width
+        self._prepared_characters.clear()
         logger.debug("Cell size is %dx%d pixels, letter spacing is %.3f pixels",
                      self._char_width, self._char_height, self._letter_spacing)
 
     def _update_cursor_rect(self):
         cx, cy = self._pos2pixel(self._cursor_col, self._cursor_row)
-        self._cursor_rect = QtCore.QRect(cx, cy, self._char_width, self._char_height)
+        width = self._char_width
+        if self._cursor_row < len(self._screen):
+            line = self._line_text(self._screen[self._cursor_row])
+            index, start = self._find_column(line, self._cursor_col)
+            if start == self._cursor_col and is_wide(line[index:index + 1] or ' '):
+                width *= 2
+        self._cursor_rect = QtCore.QRect(cx, cy, width, self._char_height)
 
     def _reset(self):
         self._update_metrics()
@@ -541,6 +554,43 @@ class TerminalWidget(QtWidgets.QWidget):
         return x, y
 
 
+    # Lines contain each wide character once, but it takes two columns
+    @staticmethod
+    def _line_text(line):
+        return ''.join(item for item in line if isinstance(item, str))
+
+    @staticmethod
+    def _find_column(line, col):
+        """Return the index of the character in a column, and its first column.
+
+        After the last character, the index is the length of the line.
+        """
+        if line.isascii():
+            index = min(col, len(line))
+            return index, index
+        start = 0
+        for index, char in enumerate(line):
+            end = start + text_width(char)
+            if col < end:
+                return index, start
+            start = end
+        return len(line), start
+
+    def _cut_columns(self, line, start_col, end_col):
+        """Return the characters that start between two columns."""
+        start, first_col = self._find_column(line, start_col)
+        end, last_col = self._find_column(line, end_col)
+        return line[start + (first_col < start_col):end + (last_col < end_col)]
+
+    def _whole_characters(self, row, start_col, end_col):
+        """Extend a range of columns, so that it does not split a wide character."""
+        line = self._text[row]
+        _, first_col = self._find_column(line, start_col)
+        index, last_col = self._find_column(line, end_col)
+        if index < len(line) and last_col < end_col:
+            end_col = last_col + 2
+        return min(start_col, first_col), end_col
+
     def _paint_cursor(self, painter):
         painter.setPen(QtGui.QPen(self.foregroundColor()))
         if self.hasFocus():
@@ -567,6 +617,7 @@ class TerminalWidget(QtWidgets.QWidget):
         painter_setPen(pen)
         y = 0
         text = []
+        hidden = False
         # Calculate viewscreen
         viewscreen = (self._screen_history + self._screen)[self._history_index:self._history_index + len(self._screen)]
         for row, line in enumerate(viewscreen):
@@ -583,12 +634,18 @@ class TerminalWidget(QtWidgets.QWidget):
                     brush = QtGui.QBrush(backgroundColor)
                     painter_setFont(font)
                     painter_setPen(pen)
+                    hidden = bool(flags & constants.SGR8)
                 else:
                     x = col * char_width
-                    length = len(item)
+                    length = text_width(item)
                     rect = QtCore.QRect(x, y, x + char_width * length, y + char_height)
                     painter_fillRect(rect, brush)
-                    painter_drawText(rect, align, item)
+                    # Emoji have their own colors, so the pen does not hide them
+                    if not hidden:
+                        if length == len(item):
+                            painter_drawText(rect, align, item)
+                        else:
+                            self._paint_wide_text(painter, x, y, item)
                     col += length
                     text_line += item
             # Clear last column
@@ -607,6 +664,54 @@ class TerminalWidget(QtWidgets.QWidget):
         brush = QtGui.QBrush(self.backgroundColor())
         painter_fillRect(rect, brush)
 
+
+    def _paint_wide_text(self, painter, x, y, text):
+        """Paint text that contains wide characters, each centered in its two cells."""
+        font = painter.font()
+        font_key = font.key()
+        # A whole number, as for other text
+        baseline = y + painter.fontMetrics().ascent()
+        for wide, chars in itertools.groupby(text, is_wide):
+            part = ''.join(chars)
+            if not wide:
+                painter.drawText(QtCore.QPointF(x, baseline), part)
+                x += len(part) * self._char_width
+                continue
+            width = 2 * self._char_width
+            if font.underline():
+                # Without gaps between the characters
+                painter.drawText(QtCore.QPointF(x, baseline), ' ' * 2 * len(part))
+            for char in part:
+                prepared = self._prepared_characters.get((font_key, char))
+                if prepared is None:
+                    prepared = self._prepare_character(font, char)
+                static_text, char_width, ascent = prepared
+                offset = (width - char_width) / 2
+                painter.drawStaticText(QtCore.QPointF(x + offset, baseline - ascent), static_text)
+                x += width
+
+    def _prepare_character(self, font, char):
+        """Prepare a wide character for painting, and keep it for the next time.
+
+        Without this, Qt creates the picture of an emoji again each time.
+        """
+        if len(self._prepared_characters) >= self.MAX_PREPARED_CHARACTERS:
+            logger.debug("Removing %d prepared characters", len(self._prepared_characters))
+            self._prepared_characters.clear()
+        # Other fonts often provide these characters, with another width and height
+        layout = QtGui.QTextLayout(char, font)
+        layout.beginLayout()
+        line = layout.createLine()
+        layout.endLayout()
+        # Before endLayout(), the ascent is still zero
+        ascent = line.ascent()
+        static_text = QtGui.QStaticText(char)
+        static_text.setTextFormat(QtCore.Qt.TextFormat.PlainText)
+        static_text.setPerformanceHint(QtGui.QStaticText.PerformanceHint.AggressiveCaching)
+        static_text.prepare(font=font)
+        prepared = static_text, QtGui.QFontMetricsF(font).horizontalAdvance(char), ascent
+        self._prepared_characters[font.key(), char] = prepared
+        return prepared
 
     def _paint_selection(self, painter):
         pcol = QtGui.QColor(200, 200, 200, 50)
@@ -945,8 +1050,11 @@ class TerminalWidget(QtWidgets.QWidget):
         if start_col > end_col:
             start_col, end_col = end_col, start_col
         if end_row - start_row == 1:
+            start_col, end_col = self._whole_characters(start_row, start_col, end_col)
             return [ (start_col, start_row, end_col, end_row) ]
         else:
+            start_col, _ = self._whole_characters(start_row, start_col, self._columns)
+            _, end_col = self._whole_characters(end_row - 1, 0, end_col)
             return [
              (start_col, start_row, self._columns, start_row + 1),
              (0, start_row + 1, self._columns, end_row - 1),
@@ -960,7 +1068,7 @@ class TerminalWidget(QtWidgets.QWidget):
             text = []
             (start_col, start_row, end_col, end_row) = rect
             for row in range(start_row, end_row):
-                text.append(self._text[row][start_col:end_col])
+                text.append(self._cut_columns(self._text[row], start_col, end_col))
             return text
 
     def text_selection(self):
@@ -968,7 +1076,7 @@ class TerminalWidget(QtWidgets.QWidget):
         for (start_col, start_row, end_col, end_row) in self._selection:
             # The text may have changed since it was selected
             for row in range(start_row, min(end_row, len(self._text))):
-                text.append(self._text[row][start_col:end_col])
+                text.append(self._cut_columns(self._text[row], start_col, end_col))
         return "\n".join(text)
 
     def column_count(self):
@@ -1011,11 +1119,11 @@ class TerminalWidget(QtWidgets.QWidget):
         pos = event.pos()
         x, y = pos.x(), pos.y()
         col, row = self._pixel2cell(x, y)
-        # The unused space at the edges is past the last cell. A line with wide characters
-        # has fewer characters than columns.
+        # The unused space at the edges is past the last cell
         row = min(row, len(self._text) - 1)
         line = self._text[row]
-        col = min(col, len(line) - 1)
+        index, _ = self._find_column(line, col)
+        col = min(index, len(line) - 1)
         # find start of word
         start_col = col
         found_left = 0
@@ -1032,7 +1140,8 @@ class TerminalWidget(QtWidgets.QWidget):
             if not char.isalnum() and char not in ("_",):
                 break
             end_col += 1
-        self._selection = [ (start_col + found_left, row, end_col, row + 1) ]
+        self._selection = [(text_width(line[:start_col + found_left]), row,
+                            text_width(line[:end_col]), row + 1)]
 
         sel = self.text_selection()
         if DEBUG:
