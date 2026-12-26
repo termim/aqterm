@@ -11,10 +11,12 @@
 import array
 import bisect
 import collections
+import functools
 import itertools
 import logging
 import re
 import sys
+import unicodedata
 from typing import Optional
 
 from . import constants
@@ -27,6 +29,21 @@ Line = list[str | tuple[int, int, int]]
 Row = tuple[array.array, array.array]
 # The row and the column of a cell
 Position = tuple[int, int]
+
+# No character below this one is wide
+FIRST_WIDE_CHARACTER = 0x1100
+
+
+@functools.lru_cache(maxsize=4096)
+def is_wide(char: str) -> bool:
+    """Return True if the character takes two columns."""
+    return unicodedata.east_asian_width(char) in ('W', 'F')
+
+
+def text_width(text: str) -> int:
+    """Return the number of columns that the text takes."""
+    return len(text) if text.isascii() else len(text) + sum(map(is_wide, text))
+
 
 class Terminal(object):
     CHARACTERS = 0
@@ -45,6 +62,9 @@ class Terminal(object):
 
     # Each cell of the character array is one UTF-32 code unit
     CELL_ENCODING = 'utf-32-le' if sys.byteorder == 'little' else 'utf-32-be'
+
+    # The second cell of a wide character. Programs cannot write this character.
+    WIDE_TAIL = 0
 
     # Longer sequences are discarded
     MAX_SEQUENCE_LENGTH = 256
@@ -214,9 +234,6 @@ class Terminal(object):
         self._history = collections.deque(maxlen=history_lines)
         # Number of these rows that take_history() has not returned yet
         self._history_new = 0
-        # Width of the cells left of a position in a row, as (y, x, width), or None if it
-        # is not known. Any change of the cells must clear it.
-        self._line_width = None
         # Mouse events that the program wants: 0 for none, 1000 for buttons, 1002 for buttons
         # and drags, or 1003 for buttons and all movement. A reset compares this with the
         # new mode.
@@ -310,7 +327,6 @@ class Terminal(object):
 
     def _reset_layout(self):
         """Reset everything that depends on the size, except for the screens."""
-        self._line_width = None
         # Scroll parameters
         self.scroll_area_y0 = 0
         self.scroll_area_y1 = self.h
@@ -359,21 +375,34 @@ class Terminal(object):
                          len(d) - len(kept.decode(constants.ENCODING)))
             return kept
 
-    def utf8_charwidth(self, char):
-        if char >= 0x2e80:
-            return 2
-        else:
-            return 1
+    @staticmethod
+    def _is_wide(char: int) -> bool:
+        # Most characters need no lookup
+        return char >= FIRST_WIDE_CHARACTER and is_wide(chr(char))
 
     # Low-level terminal functions
     def peek(self, y0, x0, y1, x1):
         return self.screen[self.CHARACTERS][self.w * y0 + x0:self.w * (y1 - 1) + x1], self.screen[self.ATTRIBUTES][self.w * y0 + x0:self.w * (y1 - 1) + x1]
 
     def poke(self, y, x, c, a):
-        pos = self.w * y + x
-        self.screen[self.CHARACTERS][pos:pos + len(c)] = c
-        self.screen[self.ATTRIBUTES][pos:pos + len(a)] = a
-        self._line_width = None
+        """Change cells. A wide character that loses one of its two cells becomes blank."""
+        if not c:
+            return
+        chars = self.screen[self.CHARACTERS]
+        start = self.w * y + x
+        end = start + len(c)
+        # Around the changed cells. A row never starts with a second cell.
+        if chars[start] == self.WIDE_TAIL:
+            chars[start - 1] = 0x20
+        if end < len(chars) and chars[end] == self.WIDE_TAIL:
+            chars[end] = 0x20
+        chars[start:end] = c
+        self.screen[self.ATTRIBUTES][start:end] = a
+        # The new cells can start or end with half of a character
+        if c[0] == self.WIDE_TAIL:
+            chars[start] = 0x20
+        if self._is_wide(c[-1]):
+            chars[end - 1] = 0x20
 
     def fill(self, y0, x0, y1, x1, char, attr):
         n = self.w * (y1 - y0 - 1) + (x1 - x0)
@@ -431,11 +460,10 @@ class Terminal(object):
 
     # Resizing functions
     def _fitting_cells(self, chars: array.array, w: int) -> int:
-        """Return how many of the cells fit into w columns."""
-        if not chars or self.utf8_charwidth(max(chars)) == 1:
-            return min(len(chars), w)
-        widths = itertools.accumulate(map(self.utf8_charwidth, chars))
-        return sum(width <= w for width in widths)
+        """Return how many of the cells fit into w columns without splitting a character."""
+        if len(chars) <= w:
+            return len(chars)
+        return w - 1 if chars[w] == self.WIDE_TAIL else w
 
     def _row_fill(self, row: Row) -> int:
         """Return the attribute that new cells at the end of the row get.
@@ -497,7 +525,7 @@ class Terminal(object):
         new_starts: list[int] = []
         start = 0
         while start < len(chars) or not new_rows:
-            end = start + self._fitting_cells(chars[start:start + w], w)
+            end = start + self._fitting_cells(chars[start:start + w + 1], w)
             new_rows.append(self._fit_row((chars[start:end], attrs[start:end]), w, fill,
                                           continues=end < len(chars)))
             new_starts.append(start)
@@ -511,8 +539,6 @@ class Terminal(object):
         The shell redraws the line with the cursor itself and expects the same number of
         rows, so these rows are only cut or filled up.
         """
-        # Without the old text that is hidden by wide characters
-        rows = [self._cut_hidden_cells(row) for row in rows]
         new_rows: list[Row] = []
         moved = {}
         first = 0
@@ -539,10 +565,6 @@ class Terminal(object):
         # The other positions are in the blank rows below the text
         below = len(new_rows) - len(rows)
         return new_rows, [moved.get((y, x), (y + below, x)) for y, x in positions]
-
-    def _cut_hidden_cells(self, row: Row) -> Row:
-        n = self._fitting_cells(row[self.CHARACTERS], len(row[self.CHARACTERS]))
-        return row[self.CHARACTERS][:n], row[self.ATTRIBUTES][:n]
 
     def _screen_rows(self, screen: Row) -> list[Row]:
         return [(screen[self.CHARACTERS][start:start + self.w],
@@ -684,20 +706,6 @@ class Terminal(object):
             self.clear(y, self.w - n, y + 1, self.w)
 
     # Cursor functions
-    def cursor_line_width(self):
-        """Return the width of the cells left of the cursor, in columns."""
-        if self._line_width is not None:
-            y, x, width = self._line_width
-            if (y, x) == (self.cy, self.cx):
-                return width
-        chars = self.peek(self.cy, 0, self.cy + 1, self.cx)[self.CHARACTERS]
-        if not chars or self.utf8_charwidth(max(chars)) == 1:
-            width = len(chars)
-        else:
-            width = sum(map(self.utf8_charwidth, chars))
-        self._line_width = (self.cy, self.cx, width)
-        return width
-
     def cursor_up(self, n = 1):
         # The top margin only stops a cursor that starts at or below it
         top = self.scroll_area_y0 if self.cy >= self.scroll_area_y0 else 0
@@ -787,32 +795,28 @@ class Terminal(object):
             self.cursor_down()
 
     def dumb_echo(self, char):
+        width = 2 if self._is_wide(char) else 1
         # Check right bound
-        width = self.cursor_line_width()
-        char_width = self.utf8_charwidth(char)
-        # Newline
-        if width + char_width > self.w:
+        if self.cx + width > self.w:
             if self.vt100_mode_autowrap:
+                # The last cell does not change if a wide character does not fit
                 self._wrap()
-                width = 0
             else:
-                # Overwrite the last character
-                self.cx -= 1
-                last = self.screen[self.CHARACTERS][self.w * self.cy + self.cx]
-                width -= self.utf8_charwidth(last)
+                # Overwrite the last cells
+                self.cx = self.w - width
         if self.vt100_mode_insert:
-            self.scroll_line_right(self.cy, self.cx)
+            self.scroll_line_right(self.cy, self.cx, width)
         if self.vt100_charset_is_single_shift:
             self.vt100_charset_is_single_shift = False
         elif self.vt100_charset_is_graphical and (char & 0xffe0) == 0x0060:
+            # This only replaces narrow characters with narrow ones
             char = self.vt100_charset_graph[char - 0x60]
+        cells = [char, self.WIDE_TAIL] if width == 2 else [char]
         self.poke(self.cy, self.cx,
-            array.array('i', [ char ]),
-            array.array('q', [ self.attr ]))
+            array.array('i', cells),
+            array.array('q', [ self.attr ] * width))
         # After the last column, cx equals the width: the next character wraps
-        self.cx += 1
-        # The character set only replaces narrow characters with narrow ones
-        self._line_width = (self.cy, self.cx, width + char_width)
+        self.cx += width
 
     # VT100 CTRL, ESC, CSI handlers
     def vt100_charset_update(self):
@@ -906,7 +910,6 @@ class Terminal(object):
         if alternate:
             self._main_cursor = (self.cy, self.cx)
         self.screen, self.screen2 = self.screen2, self.screen
-        self._line_width = None
         # Each screen has its own DECSC position
         self.vt100_saved, self.vt100_saved2 = self.vt100_saved2, self.vt100_saved
         self.vt100_mode_alt_screen = alternate
@@ -1708,9 +1711,7 @@ class Terminal(object):
     def _dump_line(self, chars: array.array, attrs: array.array) -> Line:
         # A saved row may be wider or narrower than the screen
         w = len(chars)
-        # Wide characters need more columns, so the last ones may not fit
-        text = chars[:self._fitting_cells(chars, w)].tobytes().decode(
-            self.CELL_ENCODING, 'surrogatepass')
+        text = chars.tobytes().decode(self.CELL_ENCODING, 'surrogatepass')
         attrs = attrs[:]
         self._remove_marks(attrs)
         attrs[-1] &= ~constants.TEXT_END
@@ -1729,7 +1730,7 @@ class Terminal(object):
             # A program can move the end of the text into the row
             flags = attr & self.FLAGS_MASK
             line.append((fg, bg, flags))
-            line.append(text[start:start + length])
+            line.append(text[start:start + length].replace(chr(self.WIDE_TAIL), ''))
             start += length
         return line
 

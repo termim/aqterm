@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-from aqterm.vt100 import Terminal
+from aqterm.vt100 import Terminal, is_wide, text_width
 from aqterm import constants
 
 
@@ -31,10 +31,15 @@ def feed(request):
     return request.param
 
 
-def row_text(term, y=0):
+def row_cells(term, y=0):
+    """Return the cells of a row as text, with "_" for the second cell of a wide character."""
     start = term.w * y
     chars = term.screen[term.CHARACTERS][start:start + term.w]
-    return ''.join(map(chr, chars)).rstrip()
+    return ''.join(map(chr, chars)).replace('\0', '_')
+
+
+def row_text(term, y=0):
+    return row_cells(term, y).replace('_', '').rstrip()
 
 
 def cell_attr(term, y, x):
@@ -688,9 +693,61 @@ def test_set_size_limits(term, size, accepted):
     assert (term.w, term.h) == (size if accepted else (80, 24))
 
 
-# Line width
+# Wide characters
 
-def test_line_width_matches_the_cells_left_of_the_cursor():
+@pytest.mark.parametrize('char, wide', [
+    ('a', False), ('\u00e9', False), ('\u2502', False),
+    ('\u4e2d', True), ('\u304b', True), ('\ud55c', True), ('\uff21', True), ('\u3002', True),
+    ('\u1100', True), ('\u2705', True), ('\U0001f600', True), ('\U00020000', True),
+    # Half-width katakana, a Powerline symbol, and half of an emoji
+    ('\uff76', False), ('\ue0b0', False), ('\ud83d', False),
+])
+def test_width_of_a_character(char, wide):
+    assert is_wide(char) is wide
+    assert text_width(char) == 1 + wide
+
+
+def test_width_of_a_text():
+    assert [text_width(text) for text in ('', 'abc', 'a\u4e2db\u6587')] == [0, 3, 6]
+
+
+def test_wide_characters_take_two_cells(term):
+    term.write('a\u4e2d\u2705b'.encode())
+    assert row_cells(term).rstrip() == 'a\u4e2d_\u2705_b'
+    (cx, _, _, _), lines = term.dump()
+    # The text of a line contains each character once
+    assert cx == 6 and line_text(lines[0]).rstrip() == 'a\u4e2d\u2705b'
+    term.write(b'\x1b[6n')
+    assert term.read() == b'\x1b[1;7R'
+
+
+@pytest.mark.parametrize('sequence, cells', [
+    # Writing over the first or the second half
+    ('\x1b[1GX', 'X \u6587_\u4e2d_\u6587_'), ('\x1b[2GX', ' X\u6587_\u4e2d_\u6587_'),
+    ('\x1b[2G\u5b57', ' \u5b57_ \u4e2d_\u6587_'), ('\x1b[3G\u5b57', '\u4e2d_\u5b57_\u4e2d_\u6587_'),
+    # Erasing
+    ('\x1b[3G\x1b[X', '\u4e2d_  \u4e2d_\u6587_'), ('\x1b[4G\x1b[X', '\u4e2d_  \u4e2d_\u6587_'),
+    ('\x1b[4G\x1b[K', '\u4e2d_      '), ('\x1b[3G\x1b[1K', '    \u4e2d_\u6587_'),
+    ('\x1b[2G\x1b[J', '        '),
+    # Deleting and inserting cells
+    ('\x1b[1G\x1b[P', ' \u6587_\u4e2d_\u6587_ '), ('\x1b[2G\x1b[P', ' \u6587_\u4e2d_\u6587_ '),
+    ('\x1b[1G\x1b[@', ' \u4e2d_\u6587_\u4e2d_ '), ('\x1b[2G\x1b[@', '   \u6587_\u4e2d_ '),
+    ('\x1b[4h\x1b[1G\u5b57', '\u5b57_\u4e2d_\u6587_\u4e2d_'),
+])
+def test_half_of_a_wide_character_becomes_blank(sequence, cells):
+    term = Terminal(8, 2)
+    term.write(('\u4e2d\u6587' * 2 + sequence).encode())
+    assert row_cells(term) == cells
+
+
+def assert_no_split_characters(chars, w):
+    for start in range(0, len(chars), w):
+        row = chars[start:start + w]
+        firsts = [x for x, char in enumerate(row) if char and is_wide(chr(char))]
+        assert [x for x, char in enumerate(row) if not char] == [x + 1 for x in firsts]
+
+
+def test_random_sequences_never_split_wide_characters():
     rng = random.Random(20261224)
     term = Terminal(20, 8)
     for step in range(20000):
@@ -700,29 +757,11 @@ def test_line_width_matches_the_cells_left_of_the_cursor():
         extra = rng.choice(['\x1b[?40h\x1b[?3l', '\x1b[!p', '\x1b[?7l', '\x1b[4h'])
         data = extra if rng.random() < 0.02 else random_fragment(rng)
         term.write(data.encode())
-        start = term.w * term.cy
-        cells = term.screen[term.CHARACTERS][start:start + term.cx]
-        expected = sum(term.utf8_charwidth(char) for char in cells)
-        assert term.cursor_line_width() == expected, (step, data)
-
-
-@pytest.mark.parametrize('char', ['a', '\u4e2d'])
-def test_cost_of_a_full_line_is_linear(monkeypatch, char):
-    calls = []
-    charwidth = Terminal.utf8_charwidth
-
-    def count(self, c):
-        calls.append(c)
-        return charwidth(self, c)
-
-    monkeypatch.setattr(Terminal, 'utf8_charwidth', count)
-
-    def calls_for(columns):
-        calls.clear()
-        Terminal(columns, 2).write((char * (columns // 2)).encode())
-        return len(calls)
-
-    assert calls_for(400) <= 10 * calls_for(40)
+        assert_no_split_characters(term.screen[term.CHARACTERS], term.w)
+        if step % 100 == 99:
+            assert_no_split_characters(term.screen2[term.CHARACTERS], term.w)
+            for row in term._history:
+                assert_no_split_characters(row[term.CHARACTERS], len(row[term.CHARACTERS]))
 
 
 @pytest.mark.parametrize('data, rows', [
@@ -730,12 +769,16 @@ def test_cost_of_a_full_line_is_linear(monkeypatch, char):
     ('\u4e2d\u4e2d\u4e2d', ['\u4e2d\u4e2d', '\u4e2d']),
     ('\u4e2d\u4e2dab', ['\u4e2d\u4e2da', 'b']),
     # After moving back into the line
-    ('\u4e2d\u4e2d\x1b[1;2Habcd', ['\u4e2dabc', 'd']),
+    ('\u4e2d\u4e2d\x1b[1;2Habcd', [' abcd', '']),
     # Overwriting narrow characters
-    ('abcd\x1b[1;1H\u4e2d\u4e2dxy', ['\u4e2d\u4e2dxd', 'y']),
-    # Without autowrap, the last character is overwritten
+    ('abcd\x1b[1;1H\u4e2d\u4e2dxy', ['\u4e2d\u4e2dx', 'y']),
+    # The cell that is left at the edge does not change
+    ('abcde\x1b[1;5H\u4e2d', ['abcde', '\u4e2d']),
+    ('abcde\x1b[4h\x1b[1;5H\u4e2d', ['abcde', '\u4e2d']),
+    ('abc\u4e2d\x1b[1;5H\u6587', ['abc\u4e2d', '\u6587']),
+    # Without autowrap, the last cells are overwritten
     ('\x1b[?7l\u4e2d\u4e2dxy', ['\u4e2d\u4e2dy', '']),
-    ('\x1b[?7l\u4e2d\u4e2dx\u4e2dz', ['\u4e2d\u4e2dz', '']),
+    ('\x1b[?7l\u4e2d\u4e2dx\u4e2d', ['\u4e2d \u4e2d', '']),
 ])
 def test_wide_characters_at_the_right_edge(feed, data, rows):
     term = Terminal(5, 3)
@@ -743,15 +786,22 @@ def test_wide_characters_at_the_right_edge(feed, data, rows):
     assert [row_text(term, y) for y in range(2)] == rows
 
 
-@pytest.mark.parametrize('clear', [lambda term: term.write(b'\x1bc'),
-                                   lambda term: term.write(b'\x1b[2J')], ids=['RIS', 'ED'])
-def test_line_width_is_forgotten_when_the_screen_is_cleared(clear):
+@pytest.mark.parametrize('prepare, color', [(b'', 0), (b'\x1b[44m\x1b[K\x1b[m', 4)],
+                         ids=['default', 'colored row'])
+def test_unused_cell_at_the_right_edge_is_not_text(prepare, color):
     term = Terminal(5, 3)
-    term.write('\u4e2d\u4e2d'.encode())
-    clear(term)
-    # Return to the same position, which now has narrow cells to its left
-    term.write(b'\x1b[1;3Habcd')
-    assert [row_text(term, y) for y in range(2)] == ['  abc', 'd']
+    term.write(prepare + '\u4e2d\u4e2d\u4e2d\r\n>'.encode())
+    assert background(cell_attr(term, 0, 4)) == color
+    term.set_size(6, 3)
+    assert row_text(term) == '\u4e2d\u4e2d\u4e2d'
+
+
+def test_old_text_in_the_unused_cell_is_kept_on_resize():
+    term = Terminal(5, 3)
+    term.write('abcde\x1b[1;5H\x1b[31m\u4e2dx\r\n>'.encode())
+    assert foreground(cell_attr(term, 0, 4)) == 0
+    term.set_size(10, 3)
+    assert row_text(term) == 'abcde\u4e2dx'
 
 
 # Screen lines
@@ -759,7 +809,6 @@ def test_line_width_is_forgotten_when_the_screen_is_cleared(clear):
 def dump_line_cell_by_cell(term, chars, attrs):
     """A slow but simple version of Terminal._dump_line()."""
     line = ['']
-    width = 0
     previous = None
     for char, attr in zip(chars, attrs):
         attr &= ~(constants.WRAPPED | constants.TEXT_END)
@@ -769,8 +818,7 @@ def dump_line_cell_by_cell(term, chars, attrs):
             flags = attr & ~(constants.FG_MASK | constants.BG_MASK)
             line += [(foreground(attr), background(attr), flags), '']
             previous = attr
-        width += term.utf8_charwidth(char)
-        if width <= len(chars):
+        if char:
             line[-1] += chr(char)
     return line
 
@@ -790,7 +838,7 @@ def test_lines_match_a_simple_version():
             chars, attrs = term.peek(y, 0, y + 1, term.w)
             line = term._dump_line(chars, attrs)
             assert line == dump_line_cell_by_cell(term, chars, attrs)
-            wide += max(chars) >= 0x2e80
+            wide += 0 in chars
             many_colors += len(set(attrs)) > 1
             rgb_foregrounds += any(attr & constants.FG_RGB for attr in attrs)
             rgb_backgrounds += any(attr & constants.BG_RGB for attr in attrs)
@@ -800,29 +848,12 @@ def test_lines_match_a_simple_version():
 
 
 @pytest.mark.parametrize('data', ['\ud800x', '\x1b[31ma\x1b[32m' + '\u4e2d' * 4 + '\x1b[33mb'],
-                         ids=['lone surrogate', 'text that does not fit'])
+                         ids=['lone surrogate', 'wrapped text'])
 def test_line_matches_a_simple_version(data):
     term = Terminal(6, 2)
     term.write(data.encode('utf-8', 'surrogatepass'))
     row = term.peek(0, 0, 1, term.w)
     assert term._dump_line(*row) == dump_line_cell_by_cell(term, *row)
-
-
-def test_cost_of_dumping_a_line_does_not_depend_on_its_length(monkeypatch):
-    calls = []
-    charwidth = Terminal.utf8_charwidth
-    monkeypatch.setattr(Terminal, 'utf8_charwidth',
-                        lambda self, char: calls.append(char) or charwidth(self, char))
-
-    def count(columns):
-        term = Terminal(columns, 2)
-        term.write(b'x' * columns)
-        row = term.peek(0, 0, 1, columns)
-        calls.clear()
-        term._dump_line(*row)
-        return len(calls)
-
-    assert count(200) == count(20)
 
 
 # History
@@ -1073,7 +1104,7 @@ def continued_term():
 
 
 @pytest.mark.parametrize('data, column', [
-    ('abcdef', 4), ('\u4e2d\u4e2d\u4e2d', 1), ('\u4e2d\u4e2da\u4e2d', 2),
+    ('abcdef', 4), ('\u4e2d\u4e2d\u4e2d', 3), ('\u4e2d\u4e2da\u4e2d', 4),
 ])
 def test_wrapping_marks_the_last_written_cell(feed, data, column):
     term = Terminal(5, 3)
@@ -1302,17 +1333,17 @@ def test_wide_characters_are_wrapped_again(data, size, rows):
 @pytest.mark.parametrize('data, line', [
     # Deleting characters moves the mark to the left, and text can follow it
     ('abcdefg\x1b[1;1H\x1b[2P\x1b[1;4HXY\r\n\n>', 'cdeXYfg'),
-    ('\u4e2d\u4e2d\u4e2d\x1b[1;3Hx\r\n\n>', '\u4e2d\u4e2dx\u4e2d'),
+    ('\u4e2d\u4e2d\u4e2d\x1b[1;3Hx\r\n\n>', '\u4e2dx \u4e2d'),
 ], ids=['deleted characters', 'wide characters'])
 def test_text_after_a_mark_is_kept(data, line):
     assert text_rows(resized(data, (12, 4)))[1][0] == line
 
 
-def test_old_text_hidden_by_wide_characters_does_not_appear():
+def test_wide_characters_replace_two_narrow_ones():
     term = resized('abcde\r\u4e2d\u4e2d\r\n>')
-    assert line_text(term.dump()[1][0]) == '\u4e2d\u4e2dc'
+    assert line_text(term.dump()[1][0]) == '\u4e2d\u4e2de'
     term.set_size(12, 4)
-    assert text_rows(term)[1][0] == '\u4e2d\u4e2dc'
+    assert text_rows(term)[1][0] == '\u4e2d\u4e2de'
 
 
 def test_cursor_after_the_last_column():
