@@ -109,6 +109,9 @@ class ShellClientSession(QtCore.QObject):
         program is a name or path, or a list with the program and its arguments. env
         replaces the environment of the application.
 
+        COLORTERM is set to truecolor, so that programs use 24-bit colors. To change this,
+        set COLORTERM in env.
+
         Without term_size, the program is held until the first call of resize(), but only for
         a short time. A TerminalWidget calls it when it is shown.
 
@@ -122,6 +125,9 @@ class ShellClientSession(QtCore.QObject):
         term_type = term_type or 'xterm-256color'
         child_env = dict(os.environ if env is None else env)
         child_env['TERM'] = term_type
+        if env is None or 'COLORTERM' not in env:
+            # An inherited value describes the terminal that started the application
+            child_env['COLORTERM'] = 'truecolor'
         # Programs would prefer these to the real size
         child_env.pop('LINES', None)
         child_env.pop('COLUMNS', None)
@@ -141,8 +147,9 @@ class ShellClientSession(QtCore.QObject):
             raise
         finally:
             os.close(child_fd)
-        logger.debug('Shell %s started, process %d, size %dx%d, terminal type %s', args[0],
-                     process.pid, width, height, term_type)
+        logger.debug('Shell %s started, process %d, size %dx%d, terminal type %s, '
+                     'COLORTERM %s', args[0], process.pid, width, height, term_type,
+                     child_env['COLORTERM'])
         session = cls(fd, process)
         if term_size is None:
             session._hold()

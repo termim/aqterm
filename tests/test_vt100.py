@@ -1,3 +1,5 @@
+import functools
+import operator
 import os
 import random
 import subprocess
@@ -40,11 +42,11 @@ def cell_attr(term, y, x):
 
 
 def foreground(attr):
-    return (attr & 0x0000ff00) >> 8
+    return (attr & constants.FG_MASK) >> constants.FG_SHIFT
 
 
 def background(attr):
-    return attr & 0x000000ff
+    return attr & constants.BG_MASK
 
 
 def test_init(term):
@@ -72,14 +74,12 @@ def test_csi_cup(term):
 
 def test_csi_sgr_foreground(term):
     term.write(b"\x1b[31m")
-    fg = (term.attr & 0x0000FF00) >> 8
-    assert fg == 1
+    assert foreground(term.attr) == 1
 
 
 def test_csi_sgr_background(term):
     term.write(b"\x1b[42m")
-    bg = term.attr & 0x000000FF
-    assert bg == 2
+    assert background(term.attr) == 2
 
 
 def test_csi_sgr_bold(term):
@@ -245,7 +245,7 @@ def test_sgr_256_colors(term):
     term.write(b'\x1b[38;5;196m')
     assert foreground(term.attr) == 196
     term.write(b'\x1b[48;5;17m')
-    assert term.attr & 0xff == 17
+    assert background(term.attr) == 17
 
 
 @pytest.mark.parametrize('color', range(8))
@@ -297,7 +297,18 @@ def test_bright_and_basic_colors_replace_each_other(term):
 
 def test_bright_colors_with_other_attributes(term):
     term.write(b'\x1b[1;91;104;4mx')
-    assert cell_attr(term, 0, 0) == constants.SGR1 | constants.SGR4 | 9 << 8 | 12
+    assert cell_attr(term, 0, 0) == \
+        constants.SGR1 | constants.SGR4 | 9 << constants.FG_SHIFT | 12
+
+
+@pytest.mark.parametrize('code, attribute', [
+    (24, constants.SGR4), (27, constants.SGR7), (28, constants.SGR8),
+])
+def test_attributes_are_turned_off_separately(term, code, attribute):
+    term.write(b'\x1b[1;4;7;8;31;44m')
+    attr = term.attr
+    term.write(b'\x1b[%dm' % code)
+    assert term.attr == attr ^ attribute
 
 
 @pytest.mark.parametrize('code', [89, 98, 99, 108])
@@ -308,7 +319,7 @@ def test_codes_next_to_the_bright_colors_are_ignored(term, code):
     assert term.attr == attr
 
 
-@pytest.mark.parametrize('sequence', [b'\x1b[1;4:3m', b'\x1b[1;38:5:196m'])
+@pytest.mark.parametrize('sequence', [b'\x1b[1;4:3m', b'\x1b[1;58:5:196m'])
 def test_sgr_skips_subparameters(term, sequence):
     term.write(sequence)
     assert term.attr == constants.DEFAULTSGR | constants.SGR1
@@ -409,7 +420,12 @@ def random_fragment(rng):
         numbers = ['', '0', '1', '2', '5', '8', '20', '21', '38', '48', '255', '99999', '4:3']
         return ';'.join(rng.choice(numbers) for _ in range(rng.randrange(5)))
 
-    kind = rng.randrange(6)
+    def color():
+        numbers = [str(rng.choice([0, 1, 9, 128, 255])) for _ in range(3)]
+        prefix = rng.choice(['38;2;', '48;2;', '38:2:', '48:2::'])
+        return prefix + prefix[2].join(numbers)
+
+    kind = rng.randrange(7)
     if kind == 0:
         return ''.join(rng.choice('ab ~\u00e9\u4e2d') for _ in range(rng.randrange(1, 30)))
     if kind == 1:
@@ -418,6 +434,9 @@ def random_fragment(rng):
         return '\x1b' + rng.choice(escapes)
     if kind == 3:
         return '\x1b[' + rng.choice(modes) + rng.choice('hl')
+    if kind == 4:
+        # params() never creates a complete 24-bit color
+        return '\x1b[' + ';'.join(color() for _ in range(rng.randrange(1, 3))) + 'm'
     return '\x1b[' + rng.choice(['', '', '', '?', '=', '>']) + params() + rng.choice(finals)
 
 
@@ -512,12 +531,30 @@ def test_true_color_sequence_is_not_displayed(term, feed):
 
 
 @pytest.mark.parametrize('sequence', [
-    b'\x1b[38;2;1;4;7m', b'\x1b[48;2;1;4;7m', b'\x1b[38;2;1;4m', b'\x1b[38;2m',
+    b'\x1b[38;2;1;4m', b'\x1b[38;2m', b'\x1b[38m', b'\x1b[38;5m', b'\x1b[38;5;<m',
     b'\x1b[58;5;1m', b'\x1b[58;2;1;4;7m', b'\x1b[58;5m', b'\x1b[58m', b'\x1b[38;5;300m',
+    b'\x1b[38;2;256;4;7m', b'\x1b[48;2;1;256;7m', b'\x1b[48;2;1;4;99999m',
+    b'\x1b[38;2;1;4:3;5m', b'\x1b[38:m', b'\x1b[38:5m', b'\x1b[38:2m', b'\x1b[38:2:1:2m',
+    b'\x1b[38:5:256m', b'\x1b[48:2:1:4:256m', b'\x1b[48:2::1:4:256m', b'\x1b[38:5:<m',
+    b'\x1b[38:7:1:4:8m', b'\x1b[58:2::1:2:3m', b'\x1b[58:5:1m', b'\x1b[4:3m',
 ])
 def test_unsupported_color_changes_nothing(term, sequence):
     term.write(sequence)
     assert term.attr == constants.DEFAULTSGR
+    term.write(b'\x1b[1;7;38;2;10;20;30;48;5;200m')
+    attr = term.attr
+    term.write(sequence)
+    assert term.attr == attr
+
+
+@pytest.mark.parametrize('sequence, messages', [
+    (b'38;2;1;4;300', 1), (b'38;2;1', 1), (b'38:2:1:4', 1), (b'38:5:300', 1),
+    (b'38;2;1;4;7', 0), (b'48:2::1:4:7', 0), (b'38;5;1', 0), (b'48:5:1', 0),
+])
+def test_only_invalid_colors_are_logged(term, caplog, sequence, messages):
+    caplog.set_level('DEBUG', logger='aqterm.vt100')
+    term.write(b'\x1b[%sm' % sequence)
+    assert len(caplog.records) == messages
 
 
 def test_attributes_after_unsupported_color_are_applied(term):
@@ -525,6 +562,98 @@ def test_attributes_after_unsupported_color_are_applied(term):
     assert term.attr & constants.SGR1
     assert not term.attr & constants.SGR4
     assert foreground(term.attr) == 196
+
+
+# 24-bit colors
+
+ORANGE = 0xff8001
+
+
+def rgb_attr(fg=None, bg=None):
+    """Return the attributes of a cell with 24-bit or default colors."""
+    attr = constants.SGR39 if fg is None else constants.FG_RGB | fg << constants.FG_SHIFT
+    return attr | (constants.SGR49 if bg is None else constants.BG_RGB | bg)
+
+
+@pytest.mark.parametrize('numbers', [
+    b';2;255;128;1', b':2:255:128:1', b':2::255:128:1', b':2:0:255:128:1',
+    b':2:999:255:128:1', b':2::255:128:1:0', b':2::255:128:1::0:1',
+])
+def test_24_bit_colors(term, feed, numbers):
+    feed(term, b'\x1b[38%sm' % numbers)
+    assert term.attr == rgb_attr(fg=ORANGE)
+    feed(term, b'\x1b[0;48%sm' % numbers)
+    assert term.attr == rgb_attr(bg=ORANGE)
+    # The next attribute in the same sequence still applies
+    feed(term, b'\x1b[0;38%s;48%s;1mx' % (numbers, numbers))
+    assert cell_attr(term, 0, 0) == rgb_attr(ORANGE, ORANGE) | constants.SGR1
+    line = term.dump()[1][0]
+    assert line[1] == (ORANGE, ORANGE, constants.FG_RGB | constants.BG_RGB | constants.SGR1)
+
+
+def test_both_forms_in_one_sequence(term, feed):
+    feed(term, b'\x1b[38:2::1:2:3;48;2;4;5;6;4m')
+    assert term.attr == rgb_attr(0x010203, 0x040506) | constants.SGR4
+
+
+@pytest.mark.parametrize('indexed, colons', [(b'38;5;196', b'38:5:196'),
+                                             (b'48;5;17', b'48:5:17')])
+def test_256_colors_with_colons(term, feed, indexed, colons):
+    feed(term, b'\x1b[%sm' % indexed)
+    attr = term.attr
+    feed(term, b'\x1b[0;%sm' % colons)
+    assert term.attr == attr != constants.DEFAULTSGR
+
+
+@pytest.mark.parametrize('numbers', [b';2;0;0;0', b';2;;;', b':2:0:0:0', b':2::::'])
+def test_24_bit_black_is_not_a_palette_color(term, numbers):
+    term.write(b'\x1b[38%s;48%sm' % (numbers, numbers))
+    black = term.attr
+    assert black == rgb_attr(0, 0)
+    term.write(b'\x1b[30;40m')
+    assert term.attr not in (black, constants.DEFAULTSGR)
+
+
+FOREGROUNDS = [b'38;2;255;128;1', b'38:2::9:8:7', b'38;5;200', b'38:5:255', b'31', b'97', b'39']
+
+
+@pytest.mark.parametrize('second', FOREGROUNDS)
+@pytest.mark.parametrize('first', FOREGROUNDS)
+def test_all_kinds_of_colors_replace_each_other(first, second):
+    def background_code(code):
+        return {b'38': b'48', b'31': b'41', b'97': b'107', b'39': b'49'}[code[:2]] + code[2:]
+
+    # The other color must not change
+    for change, other in [(bytes, b'48;2;1;2;3'), (background_code, b'38;2;1;2;3')]:
+        term, expected = Terminal(5, 2), Terminal(5, 2)
+        term.write(b'\x1b[%s;%s;%sm' % (other, change(first), change(second)))
+        expected.write(b'\x1b[%s;%sm' % (other, change(second)))
+        assert term.attr == expected.attr
+
+
+@pytest.mark.parametrize('code, attribute', [
+    (24, constants.SGR4), (27, constants.SGR7), (28, constants.SGR8),
+])
+def test_turning_off_attributes_keeps_24_bit_colors(term, code, attribute):
+    term.write(b'\x1b[1;4;7;8;38;2;255;128;1;48;2;1;2;3m')
+    attr = term.attr
+    term.write(b'\x1b[%dm' % code)
+    assert term.attr == attr ^ attribute
+
+
+def test_24_bit_colors_are_saved_with_the_cursor(term):
+    color = b'\x1b[38;2;255;128;1;48;2;1;2;3m'
+    term.write(color + b'\x1b7\x1b[0m\x1b8')
+    assert term.attr == rgb_attr(ORANGE, 0x010203)
+    term.write(b'\x1b[?1049h\x1b[0mprogram\x1b[?1049l')
+    assert term.attr == rgb_attr(ORANGE, 0x010203)
+
+
+def test_24_bit_cells_survive_the_alternate_screen(term):
+    term.write(b'\x1b[38;2;255;128;1;48;2;1;2;3mx')
+    term.write(b'\x1b[?1049h\x1b[2J\x1b[?1049l')
+    assert cell_attr(term, 0, 0) == rgb_attr(ORANGE, 0x010203)
+    assert cell_attr(term, 0, 1) == constants.DEFAULTSGR
 
 
 def test_overlong_sequence_is_discarded(term, feed, caplog):
@@ -637,7 +766,8 @@ def dump_line_cell_by_cell(term, chars, attrs):
         if attr != previous:
             if previous is not None:
                 line.append('')
-            line += [((attr & 0xff00) >> 8, attr & 0xff, attr & 0xffff0000), '']
+            flags = attr & ~(constants.FG_MASK | constants.BG_MASK)
+            line += [(foreground(attr), background(attr), flags), '']
             previous = attr
         width += term.utf8_charwidth(char)
         if width <= len(chars):
@@ -648,7 +778,7 @@ def dump_line_cell_by_cell(term, chars, attrs):
 def test_lines_match_a_simple_version():
     rng = random.Random(3)
     term = Terminal(20, 8)
-    wide = many_colors = 0
+    wide = many_colors = rgb_foregrounds = rgb_backgrounds = 0
     for step in range(3000):
         if step % 100 == 0:
             term.set_size(rng.randrange(2, 30), rng.randrange(2, 12))
@@ -662,8 +792,11 @@ def test_lines_match_a_simple_version():
             assert line == dump_line_cell_by_cell(term, chars, attrs)
             wide += max(chars) >= 0x2e80
             many_colors += len(set(attrs)) > 1
+            rgb_foregrounds += any(attr & constants.FG_RGB for attr in attrs)
+            rgb_backgrounds += any(attr & constants.BG_RGB for attr in attrs)
     # Make sure that the random rows cover these cases
     assert wide > 100 and many_colors > 100
+    assert rgb_foregrounds > 100 and rgb_backgrounds > 100
 
 
 @pytest.mark.parametrize('data', ['\ud800x', '\x1b[31ma\x1b[32m' + '\u4e2d' * 4 + '\x1b[33mb'],
@@ -1086,6 +1219,21 @@ def test_marks_are_not_visible():
     assert term.take_history() == [['', red, 'aaaaa']]
 
 
+def test_wrap_mark_is_the_highest_bit():
+    others = [value for name, value in vars(constants).items()
+              if name.startswith(('SGR', 'BG_', 'FG_', 'TEXT_END')) and name != 'FG_SHIFT']
+    # Finding marks depends on this, and the cells are signed 64-bit numbers
+    assert sum(others) < constants.WRAPPED < 2 ** 63
+    # The sum is only the same if they share no bits
+    assert sum(others) == functools.reduce(operator.or_, others)
+
+
+def test_alignment_pattern_is_visible(term):
+    term.write(b'\x1b[7;31;44m\x1b#8')
+    assert set(term.screen[term.CHARACTERS]) == {ord('E')}
+    assert set(term.screen[term.ATTRIBUTES]) == {constants.DEFAULTSGR}
+
+
 # Resizing
 
 def text_rows(term):
@@ -1135,10 +1283,9 @@ def test_rows_that_are_not_wrapped_stay_separate():
 def test_resizing_keeps_colors():
     term = resized('\x1b[31mabc\x1b[32mdefg\x1b[41m \x1b[m\r\n>', (4, 4))
     assert text_rows(term)[1] == ['abcd', 'efg', '>', '']
-    assert [cell_attr(term, y, x) & 0xff00 for y, x in [(0, 2), (0, 3), (1, 2)]] == \
-        [0x100, 0x200, 0x200]
+    assert [foreground(cell_attr(term, y, x)) for y, x in [(0, 2), (0, 3), (1, 2)]] == [1, 2, 2]
     # Colored blank cells are part of the text, and new cells have the default colors
-    assert cell_attr(term, 1, 3) & 0xff == 1
+    assert background(cell_attr(term, 1, 3)) == 1
     assert cell_attr(term, 2, 0) == cell_attr(term, 3, 0) == constants.DEFAULTSGR
 
 
@@ -1441,6 +1588,8 @@ def test_turning_it_on_after_the_scrollback_got_another_width(clearing_term):
 # A background color that reaches the right edge fills the row
 
 BLUE = constants.SGR39 | 4
+RED = constants.SGR49 | 1 << constants.FG_SHIFT
+GREEN = constants.SGR49 | 2 << constants.FG_SHIFT
 
 
 def color_rows(term):
@@ -1460,7 +1609,7 @@ def test_default_colors_leave_no_color_number(term, feed):
     feed(term, b'\x1b[31;44m\x1b[39m')
     assert term.attr == BLUE
     feed(term, b'\x1b[31m\x1b[49m')
-    assert term.attr == constants.SGR49 | 0x100
+    assert term.attr == RED
     feed(term, b'\x1b[38;5;200;48;5;100;39;49m')
     assert term.attr == constants.DEFAULTSGR
 
@@ -1701,11 +1850,24 @@ def test_erasing_with_the_default_background(sequence, position, expected):
     assert color_rows(term) == ['.....'] * 4
 
 
-@pytest.mark.parametrize('sgr, color', [('41', 1), ('104', 12), ('48;5;200', 200)])
+@pytest.mark.parametrize('sgr, color', [('41', 1), ('104', 12), ('48;5;200', 200),
+                                        ('48;2;255;128;1', constants.BG_RGB | ORANGE),
+                                        ('48;2;0;0;0', constants.BG_RGB)])
 def test_erasing_with_other_background_colors(sgr, color):
     term = erased('\x1b[K', sgr)
     assert [cell_attr(term, 1, x) for x in range(5)] == \
         [constants.DEFAULTSGR] * 2 + [constants.SGR39 | color] * 3
+
+
+def test_24_bit_background_fills_new_columns_and_the_scrollback():
+    term = resized('ab\x1b[1;4;31;48;2;255;128;1m\x1b[K\x1b[m\r\n>', (3, 4), (8, 4))
+    fill = rgb_attr(bg=ORANGE)
+    row = [constants.DEFAULTSGR] * 2 + [fill] * 6
+    assert [cell_attr(term, 0, x) for x in range(8)] == row
+    term.write(b'\x1b[4H\n')
+    assert list(term._history[0][term.ATTRIBUTES]) == row
+    assert term.take_history() == [['', (0, 0, constants.DEFAULTSGR), 'ab', '',
+                                    (0, ORANGE, constants.SGR39 | constants.BG_RGB), ' ' * 6]]
 
 
 def test_erasing_in_color_with_split_input(feed):
@@ -1818,7 +1980,8 @@ def test_background_colors_never_spread(seed):
     data = ''
     for _ in range(rng.randrange(1, 25)):
         for _ in range(rng.randrange(4)):
-            data += '\x1b[%sm' % rng.choice(['0', '31', '44', '104', '7', '39;49'])
+            data += '\x1b[%sm' % rng.choice(['0', '31', '44', '104', '7', '39;49',
+                                           '48;2;0;0;9', '48:2::255:128:1'])
             data += ''.join(rng.choice('ab ') for _ in range(rng.randrange(15)))
         data += rng.choice(['', '\x1b[K', '\x1b[44m\x1b[K']) + rng.choice(['', '\x1b[m']) + '\r\n'
     term = resized(data + '\x1b[m>', first=size)
@@ -1857,8 +2020,6 @@ def test_text_colors_never_reach_the_edge_of_a_wide_window(seed):
 # Alternate screen with mode ?1049
 
 ENTER, LEAVE = b'\x1b[?1049h', b'\x1b[?1049l'
-RED = constants.SGR49 | 0x100
-GREEN = constants.SGR49 | 0x200
 # Changes the text, the colors, the cursor, the character set, origin mode, and autowrap
 PROGRAM = b'\x1b[0;1;44m\x1b(B\x0f\x1b[2Jprogram\x1b[?6h\x1b[?7l\x1b[3;3H'
 DEFAULT_STATE = (constants.DEFAULTSGR, 0, [0, 0], True, False)

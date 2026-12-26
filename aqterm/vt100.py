@@ -31,6 +31,12 @@ class Terminal(object):
     CHARACTERS = 0
     ATTRIBUTES = 1
     DEFAULTATTR = constants.SGR39 | constants.SGR49
+    # The attributes that dump() returns as flags
+    FLAGS_MASK = ~(constants.BG_MASK | constants.FG_MASK | constants.TEXT_END)
+
+    # The kinds of extended colors, and how many numbers follow: a palette color, or red,
+    # green, and blue
+    COLOR_SIZES = {5: 1, 2: 3}
 
     # Limits for the number of columns and rows
     MIN_SIZE = 2
@@ -225,12 +231,7 @@ class Terminal(object):
 
     # Reset functions
     def reset_hard(self):
-        # Attribute mask: 0x0X00FFBB
-        #       X:      Bit 0 - Underlined
-        #               Bit 1 - Negative
-        #               Bit 2 - Concealed
-        #       F:      Foreground
-        #       B:      Background
+        # constants.py describes the bits
         self.attr = constants.DEFAULTSGR
         # Key filter
         self.vt100_keyfilter_escape = False
@@ -290,9 +291,9 @@ class Terminal(object):
         # Screens. Unlike clear(), do not use the current color: it may belong to a program
         # on the alternate screen, and would stay on the main screen after its end.
         self.screen = (array.array('i', [ 0x20 ] * self.w * self.h),
-                    array.array('i', [ constants.DEFAULTSGR ] * self.w * self.h))
+                    array.array('q', [ constants.DEFAULTSGR ] * self.w * self.h))
         self.screen2 = (array.array('i', [ 0x20 ] * self.w * self.h),
-                    array.array('i', [ constants.DEFAULTSGR ] * self.w * self.h))
+                    array.array('q', [ constants.DEFAULTSGR ] * self.w * self.h))
         self._unmark_history()
         # Cursor position
         self.cx = 0
@@ -372,7 +373,7 @@ class Terminal(object):
         n = self.w * (y1 - y0 - 1) + (x1 - x0)
         self.poke(y0, x0,
             array.array('i', [ char ] * n),
-            array.array('i', [ attr ] * n))
+            array.array('q', [ attr ] * n))
 
     def clear(self, y0, x0, y1, x1, attr=None):
         """Clear cells with the current background color, unless attr is given.
@@ -380,7 +381,7 @@ class Terminal(object):
         All other current attributes are ignored, including inverse.
         """
         if attr is None:
-            attr = constants.SGR39 | self.attr & (constants.SGR49 | 0xff)
+            attr = constants.SGR39 | self.attr & constants.BACKGROUND
         self.fill(y0, x0, y1, x1, 0x20, attr)
 
     def erase(self, y0, x0, y1, x1):
@@ -437,7 +438,7 @@ class Terminal(object):
         """
         chars, attrs = row
         # The last cell has no other attributes, and no mark that it belongs to the text
-        if chars[-1] == 0x20 and attrs[-1] & ~0xff == constants.SGR39:
+        if chars[-1] == 0x20 and attrs[-1] & ~constants.BACKGROUND == constants.SGR39:
             return attrs[-1]
         return constants.DEFAULTSGR
 
@@ -477,7 +478,7 @@ class Terminal(object):
         Also return where the text of each old and each new row starts in the line. The
         first list has one more item, the length of the line.
         """
-        chars, attrs = array.array('i'), array.array('i')
+        chars, attrs = array.array('i'), array.array('q')
         old_starts = [0]
         for row in rows:
             n = self._text_length(row)
@@ -548,7 +549,7 @@ class Terminal(object):
         if len(rows) >= h:
             # No row follows the last one
             self._end_line(rows[h - 1][self.ATTRIBUTES])
-        chars, attrs = array.array('i'), array.array('i')
+        chars, attrs = array.array('i'), array.array('q')
         for row in rows[:h]:
             chars += row[self.CHARACTERS]
             attrs += row[self.ATTRIBUTES]
@@ -801,7 +802,7 @@ class Terminal(object):
             char = self.vt100_charset_graph[char - 0x60]
         self.poke(self.cy, self.cx,
             array.array('i', [ char ]),
-            array.array('i', [ self.attr ]))
+            array.array('q', [ self.attr ]))
         # After the last column, cx equals the width: the next character wraps
         self.cx += 1
         # The character set only replaces narrow characters with narrow ones
@@ -950,7 +951,7 @@ class Terminal(object):
 
     def esc_DECALN(self):
         # Screen alignment display
-        self.fill(0, 0, self.h, self.w, 0x45, 0x00fe0000)
+        self.fill(0, 0, self.h, self.w, 0x45, constants.DEFAULTSGR)
         self._unmark_row(-1)
 
     def esc_G0_0(self):
@@ -1256,30 +1257,61 @@ class Terminal(object):
         # Reset mode
         self.vt100_setmode(p, False)
 
+    def _set_foreground(self, color, flag=0):
+        self.attr = self.attr & ~constants.FOREGROUND | color << constants.FG_SHIFT | flag
+
+    def _set_background(self, color, flag=0):
+        self.attr = self.attr & ~constants.BACKGROUND | color | flag
+
+    def _set_extended_color(self, code, kind, numbers):
+        """Set the foreground (38) or background (48) if all numbers are valid."""
+        if (len(numbers) != self.COLOR_SIZES.get(kind)
+                or not all(isinstance(n, int) and n <= 255 for n in numbers)):
+            logger.debug("Ignored an incomplete or invalid color: CSI m")
+            return
+        color = numbers[0]
+        if kind == 2:
+            color = numbers[0] << 16 | numbers[1] << 8 | numbers[2]
+        # The underline color (58) is not supported
+        if code == 38:
+            self._set_foreground(color, constants.FG_RGB if kind == 2 else 0)
+        elif code == 48:
+            self._set_background(color, constants.BG_RGB if kind == 2 else 0)
+
+    def _set_color_with_colons(self, p):
+        """Handle 38:5:n, 38:2:r:g:b, 38:2:<color space>:r:g:b, and the same for 48."""
+        code, *numbers = self._sgr_numbers(p.split(':'))
+        # Others, such as "4:3", are not supported
+        if code not in (38, 48):
+            return
+        kind, *numbers = numbers
+        if kind == 2 and len(numbers) > 3:
+            # The color space, which is usually empty
+            del numbers[0]
+        self._set_extended_color(code, kind, numbers[:self.COLOR_SIZES.get(kind, 0)])
+
+    @staticmethod
+    def _sgr_numbers(p):
+        """Convert numbers. An empty one means 0, and anything else stays a string."""
+        return [int(m) if m.isdigit() else m or 0 for m in p]
+
     def csi_SGR(self, p):
         # Select graphic rendition
         p = self.vt100_parse_params(p, [], False)
         if not p:
             self.attr = constants.DEFAULTSGR
-        # Only an empty parameter means 0. Others, such as "4:3", are not supported.
-        p = [int(m or 0) if m.isdigit() or not m else None for m in p]
+        p = self._sgr_numbers(p)
         while p:
             m = p.pop(0)
-            if m is None:
-                continue
-            if m in (38, 48, 58):
+            if isinstance(m, str):
+                self._set_color_with_colons(m)
+            elif m in (38, 48, 58):
                 # Extended foreground, background, or underline color: 5;n or 2;r;g;b.
                 # Always skip the color numbers, so they do not act as attributes.
                 kind = p[0] if p else None
-                size = {5: 2, 2: 4}.get(kind, 0)
-                color, p = p[1:size], p[size:]
-                if not size or len(color) < size - 1:
-                    logger.debug("Ignored incomplete sequence: CSI m")
-                elif kind == 5 and color[0] is not None and color[0] <= 255:
-                    if m == 38:
-                        self.attr = (self.attr & (0xffff00ff ^ constants.SGR39)) | (color[0] << 8)
-                    elif m == 48:
-                        self.attr = (self.attr & (0xffffff00 ^ constants.SGR49)) | color[0]
+                size = 1 + self.COLOR_SIZES[kind] if kind in self.COLOR_SIZES else 0
+                self._set_extended_color(m, kind, p[1:size])
+                del p[:size]
             elif m == 0:
                 # Reset
                 self.attr = constants.DEFAULTSGR
@@ -1297,31 +1329,31 @@ class Terminal(object):
                 self.attr |= constants.SGR8
             elif m == 24:
                 # Not underlined
-                self.attr &= (constants.SGR4 ^ 0xffffffff)
+                self.attr &= ~constants.SGR4
             elif m == 27:
                 # Positive
-                self.attr &= (constants.SGR7 ^ 0xffffffff)
+                self.attr &= ~constants.SGR7
             elif m == 28:
                 # Revealed
-                self.attr &= (constants.SGR8 ^ 0xffffffff)
+                self.attr &= ~constants.SGR8
             elif m >= 30 and m <= 37:
                 # Foreground
-                self.attr = (self.attr & (0xffff00ff ^ constants.SGR39)) | ((m - 30) << 8)
+                self._set_foreground(m - 30)
             elif m == 39:
                 # Default fg color
-                self.attr = (self.attr & 0xffff00ff) | constants.SGR39
+                self._set_foreground(0, constants.SGR39)
             elif m >= 40 and m <= 47:
                 # Background
-                self.attr = (self.attr & (0xffffff00 ^ constants.SGR49)) | (m - 40)
+                self._set_background(m - 40)
             elif m == 49:
                 # Default bg color
-                self.attr = (self.attr & 0xffffff00) | constants.SGR49
+                self._set_background(0, constants.SGR49)
             elif m >= 90 and m <= 97:
                 # Bright foreground, the same as 38;5;8 to 38;5;15
-                self.attr = (self.attr & (0xffff00ff ^ constants.SGR39)) | ((m - 90 + 8) << 8)
+                self._set_foreground(m - 90 + 8)
             elif m >= 100 and m <= 107:
                 # Bright background, the same as 48;5;8 to 48;5;15
-                self.attr = (self.attr & (0xffffff00 ^ constants.SGR49)) | (m - 100 + 8)
+                self._set_background(m - 100 + 8)
 
     def csi_DSR(self, p):
         # Device status report
@@ -1639,10 +1671,10 @@ class Terminal(object):
         for attr, length in runs:
             if start:
                 line.append("")
-            bg = attr & 0x000000ff
-            fg = (attr & 0x0000ff00) >> 8
+            bg = attr & constants.BG_MASK
+            fg = (attr & constants.FG_MASK) >> constants.FG_SHIFT
             # A program can move the end of the text into the row
-            flags = attr & (0xffff0000 ^ constants.TEXT_END)
+            flags = attr & self.FLAGS_MASK
             line.append((fg, bg, flags))
             line.append(text[start:start + length])
             start += length

@@ -128,7 +128,7 @@ def test_program_controls_its_terminal(start):
 SHOW_SETTINGS = '''
 import os
 print(os.environ['TERM'], *os.get_terminal_size(0), os.getcwd(), os.environ.get('NAME'),
-      os.environ.get('LINES'), os.environ.get('COLUMNS'))
+      os.environ.get('LINES'), os.environ.get('COLUMNS'), os.environ.get('COLORTERM'))
 '''
 
 
@@ -137,7 +137,7 @@ def test_default_settings(start, monkeypatch):
     monkeypatch.setenv('LINES', '5')
     monkeypatch.setenv('COLUMNS', '5')
     assert run_python(start, SHOW_SETTINGS, term_size=None) == [
-        'xterm-256color', '80', '24', os.getcwd(), 'inherited', 'None', 'None']
+        'xterm-256color', '80', '24', os.getcwd(), 'inherited', 'None', 'None', 'truecolor']
 
 
 def test_custom_settings(start, tmp_path):
@@ -146,8 +146,29 @@ def test_custom_settings(start, tmp_path):
     settings = run_python(start, SHOW_SETTINGS, term_type='vt100', term_size=(300, 40),
                           cwd=tmp_path, env=env)
     assert settings == ['vt100', '300', '40', os.path.realpath(tmp_path), 'custom', 'None',
-                        'None']
+                        'None', 'truecolor']
     assert env == {'NAME': 'custom', 'TERM': 'other'}
+
+
+SHOW_COLORTERM = 'import os; print(repr(os.environ.get("COLORTERM")))'
+
+
+@pytest.mark.parametrize('inherited', [None, '', '24bit', 'other'])
+def test_true_color_is_announced(start, monkeypatch, inherited):
+    if inherited is None:
+        monkeypatch.delenv('COLORTERM', raising=False)
+    else:
+        monkeypatch.setenv('COLORTERM', inherited)
+    assert run_python(start, SHOW_COLORTERM) == ["'truecolor'"]
+    assert os.environ.get('COLORTERM') == inherited
+
+
+@pytest.mark.parametrize('value', ['', 'other'])
+def test_colorterm_from_the_caller_is_kept(start, monkeypatch, value):
+    monkeypatch.setenv('COLORTERM', 'inherited')
+    env = {'COLORTERM': value}
+    assert run_python(start, SHOW_COLORTERM, env=env) == [repr(value)]
+    assert env == {'COLORTERM': value}
 
 
 def test_resize(start):

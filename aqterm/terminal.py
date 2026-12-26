@@ -331,11 +331,17 @@ class TerminalWidget(QtWidgets.QWidget):
         self.scheme = scheme
         self.update()
 
+    @staticmethod
+    def _rgb_color(rgb):
+        return QtGui.QColor(rgb >> 16, rgb >> 8 & 0xff, rgb & 0xff)
+
     def backgroundColor(self, index = None, attrs = constants.DEFAULTSGR):
         if index is None:
             return self.scheme.background()
         if attrs & constants.SGR49:
             return self.scheme.background()
+        if attrs & constants.BG_RGB:
+            return self._rgb_color(index)
         return self.scheme.color(index)
 
     def foregroundColor(self, index = None, attrs = constants.DEFAULTSGR):
@@ -343,6 +349,8 @@ class TerminalWidget(QtWidgets.QWidget):
              return self.scheme.foreground()
         if attrs & constants.SGR39:
             return self.scheme.foreground(intense = bool(attrs & constants.SGR1))
+        if attrs & constants.FG_RGB:
+            return self._rgb_color(index)
         return self.scheme.color(index, intense = bool(attrs & constants.SGR1))
 
     def mapToStyle(self, foregroundIndex, backgroundIndex, attrs = constants.DEFAULTSGR):

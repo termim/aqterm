@@ -465,6 +465,36 @@ def test_text_colors(colored_widget, sequence, foreground, background):
     assert [color.getRgb() for color in colors] == [color.getRgb() for color in expected]
 
 
+@pytest.mark.parametrize('sequence, foreground, background, bold', [
+    (b'38;2;255;128;1', (255, 128, 1), None, False),
+    (b'48;2;0;0;9', None, (0, 0, 9), False),
+    (b'38;2;0;0;0;48;2;255;255;254', (0, 0, 0), (255, 255, 254), False),
+    (b'1;38:2::0:0:1;48:2::255:128:1', (0, 0, 1), (255, 128, 1), True),
+    (b'7;38;2;255;128;1;48;2;1;2;3', (1, 2, 3), (255, 128, 1), False),
+])
+def test_24_bit_text_colors(colored_widget, sequence, foreground, background, bold):
+    widget = colored_widget
+    show(widget, b'\x1b[%smx' % sequence)
+    style = next(item for item in widget._screen[0] if isinstance(item, tuple))
+    *colors, font = widget.mapToStyle(*style)
+    expected = [QtGui.QColor(*foreground) if foreground else widget.scheme.foreground(),
+                QtGui.QColor(*background) if background else widget.scheme.background()]
+    assert [color.getRgb() for color in colors] == [color.getRgb() for color in expected]
+    assert font.bold() == bold
+
+
+def test_24_bit_backgrounds_are_painted(colored_widget):
+    widget = colored_widget
+    # The numbers 1 and 200 are also palette colors
+    colors = [(0, 0, 0), (0, 0, 1), (0, 0, 200), (255, 128, 1), (1, 2, 3), (255, 255, 255)]
+    cells = b''.join(b'\x1b[48;2;%d;%d;%dm ' % color for color in colors)
+    show(widget, cells + b'\x1b[7;38;2;9;8;7m \x1b[0m\r\n')
+    image = widget.grab().toImage()
+    painted = [image.pixelColor(*cell_center(widget, col, 0)).getRgb()[:3]
+               for col in range(len(colors) + 1)]
+    assert painted == colors + [(9, 8, 7)]
+
+
 def test_unused_space_shows_the_background(widget):
     # Half a cell is left over on both sides
     width = 50 * widget._char_width + widget._char_width // 2
