@@ -25,7 +25,7 @@ DEBUG = False
 
 
 def _close_deleted_session(session, timer):
-    logger.debug("[FIX] Widget was deleted, closing its session")
+    logger.debug("Widget was deleted, closing its session")
     timer.deleteLater()
     session.close()
 
@@ -173,7 +173,7 @@ class TerminalWidget(QtWidgets.QWidget):
         self._forget_deletion()
         # A session can close while a reply is sent to it, before the output is shown
         if self._waiting or self._processing:
-            logger.debug("[FIX] Session closed, %d bytes are waiting", self._waiting_size)
+            logger.debug("Session closed, %d bytes are waiting", self._waiting_size)
             self._close_pending = True
         else:
             self._report_closed()
@@ -213,7 +213,7 @@ class TerminalWidget(QtWidgets.QWidget):
         if not self._processing and not self._process_timer.isActive():
             self._process_output()
         elif len(self._waiting) == 1:
-            logger.debug("[FIX] %d bytes wait until Qt has handled other events", len(data))
+            logger.debug("%d bytes wait until Qt has handled other events", len(data))
 
 
     def _process_output(self):
@@ -238,7 +238,7 @@ class TerminalWidget(QtWidgets.QWidget):
     def _report_closed(self):
         self._close_pending = False
         if self._refresh_timer.isActive():
-            logger.debug("[FIX] Showing the last output before reporting the closed session")
+            logger.debug("Showing the last output before reporting the closed session")
             self._refresh_screen()
         self.sessionClosed.emit()
 

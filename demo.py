@@ -148,7 +148,7 @@ class TabbedTerminal(QtWidgets.QTabWidget):
         Terminal session closed
         """
         idx = self.indexOf(term)
-        logger.debug("[FIX] Session closed, removing tab %d of %d", idx, self.count())
+        logger.debug("Session closed, removing tab %d of %d", idx, self.count())
         self.removeTab(idx)
 
 
@@ -181,7 +181,7 @@ def main():
     win.show()
 
     def on_interrupt():
-        logger.debug("[FIX] Received SIGINT, closing the demo")
+        logger.debug("Received SIGINT, closing the demo")
         app.quit()
 
     def on_connected(task):
@@ -194,7 +194,7 @@ def main():
         try:
             asyncio.get_running_loop().add_signal_handler(signal.SIGINT, on_interrupt)
         except NotImplementedError:
-            logger.debug("[FIX] This platform does not support signal handlers")
+            logger.debug("This platform does not support signal handlers")
         # The user may close the demo before the connection is ready, so do not wait for it.
         # Wait only for the event: after quit(), qasync processes Qt events just once more.
         connecting = win.terminals.createNewTerminal()

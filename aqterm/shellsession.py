@@ -153,7 +153,7 @@ class ShellClientSession(QtCore.QObject):
             return os.pidfd_open(self._process.pid)
         except OSError as exc:
             # An old kernel or a sandbox can refuse it
-            logger.debug('[FIX] No exit notification, checking regularly: %s', exc)
+            logger.debug('No exit notification, checking regularly: %s', exc)
             return None
 
 
@@ -286,7 +286,7 @@ class ShellClientSession(QtCore.QObject):
         else:
             # The notifier would ignore the limit for output after the exit. A background
             # program that prints constantly could then delay the end for a long time.
-            logger.debug('[FIX] Shell process %d has exited, reading the rest',
+            logger.debug('Shell process %d has exited, reading the rest',
                          self._process.pid)
             self._read_rest()
 
