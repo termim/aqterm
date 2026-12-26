@@ -262,7 +262,7 @@ term.mouse_report('press', constants.MOUSE_LEFT, 4, 2)   # b'\x1b[<0;5;3M'
 The action is `'press'`, `'release'`, or `'move'`. A move with a button is a drag. For
 movement without a button, use `constants.MOUSE_NONE`. A wheel step is a press without a
 release. The column and row start at 0. The result is empty if the program did not ask for
-the event, or if the legacy format cannot express the position of a press.
+the event, or if the format cannot express the position of a press.
 
 `special_key(code, modifiers=0)` returns the bytes of a special key. The code is the
 character after `~` in `send()`, such as `D` for the Left arrow. The modifiers are the sum

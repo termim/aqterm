@@ -74,8 +74,10 @@ they erase.
 | `?1000` | Report mouse buttons and the wheel                 |
 | `?1002` | Report mouse buttons, the wheel, and drags         |
 | `?1003` | Report mouse buttons, the wheel, and all movement  |
+| `?1005` | UTF-8 format for mouse reports                     |
 | `?1006` | SGR format for mouse reports, without a size limit |
 | `?1007` | Wheel sends arrow keys on the alternate screen     |
+| `?1015` | urxvt format for mouse reports, in decimal numbers |
 | `?1049` | Blank alternate screen, with a saved cursor        |
 | `?2004` | Bracketed paste: mark pasted text                  |
 
@@ -88,10 +90,15 @@ screen comes back, and the cursor is restored like DECRC, with its colors, chara
 origin mode, and automatic wrap. Programs that use the terminfo entry of the default
 terminal type, `xterm-256color`, use `?1049`. With `xterm-color`, they use `?47`.
 
-Without `?1006`, mouse reports use the legacy format. The last of `?1000`, `?1002`, and
-`?1003` that was turned on applies, and turning any of them off stops the reports. A reset
-also stops them. Drags and other movement are reported once for each new cell.
-Applications can turn this off with [`mouse_reporting`](api.md#terminalwidget).
+The last of `?1000`, `?1002`, and `?1003` that was turned on decides which mouse events
+are reported. Turning any of them off stops the reports, and so does a reset. Drags and
+other movement are reported once for each new cell. Applications can turn this off with
+[`mouse_reporting`](api.md#terminalwidget).
+
+The last of `?1005`, `?1006`, and `?1015` that was turned on decides the format of the
+reports. Turning off one that does not apply changes nothing. Without them, and after a
+reset, mouse reports use the legacy format. Only the SGR format tells which button was
+released.
 
 `?1007` is on by default, so that the wheel also works in full-screen programs that do not
 ask for the mouse. A reset turns it on again. Each wheel step sends three Up or Down keys.
