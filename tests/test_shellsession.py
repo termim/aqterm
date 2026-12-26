@@ -65,6 +65,8 @@ def start():
     recorders = []
 
     def start(program=None, **options):
+        # Most tests have no widget. Without a size, each program would wait for it.
+        options.setdefault('term_size', (80, 24))
         session = asyncio.run(ShellClientSession.create_session(program, **options))
         recorders.append(Recorder(session))
         return recorders[-1]
@@ -132,7 +134,7 @@ def test_default_settings(start, monkeypatch):
     monkeypatch.setenv('NAME', 'inherited')
     monkeypatch.setenv('LINES', '5')
     monkeypatch.setenv('COLUMNS', '5')
-    assert run_python(start, SHOW_SETTINGS) == [
+    assert run_python(start, SHOW_SETTINGS, term_size=None) == [
         'xterm-256color', '80', '24', os.getcwd(), 'inherited', 'None', 'None']
 
 
@@ -454,7 +456,7 @@ class WidgetWindow:
 @pytest.fixture
 def widget_window(start, monkeypatch):
     monkeypatch.setenv('PS1', 'ready> ')
-    window = WidgetWindow(start(BASH + ['-i']).session)
+    window = WidgetWindow(start(BASH + ['-i'], term_size=None).session)
     wait_until(lambda: 'ready>' in window.text())
     yield window
     window.window.close()
@@ -634,3 +636,62 @@ def test_wheel_scrolls_less(start, monkeypatch, tmp_path):
     finally:
         window.window.close()
         window.window.deleteLater()
+
+
+# The first size of a program
+
+# On a busy computer, a very fast program can read its size before it is held
+SHOW_SIZE = ['sh', '-c', 'sleep 0.1; stty size']
+
+
+def show_late(recorder):
+    """Create a widget for a program that had time to start, but do not handle Qt events."""
+    time.sleep(0.2)
+    return WidgetWindow(recorder.session)
+
+
+def test_program_starts_with_the_size_of_the_widget(start):
+    window = show_late(start(['sh', '-c', 'sleep 0.1; stty size; read line'], term_size=None))
+    try:
+        size = f'{window.widget.row_count()} {window.widget.column_count()}'
+        assert size != '24 80'
+        wait_until(lambda: window.text().strip())
+        assert window.text().strip() == size
+    finally:
+        window.window.close()
+        window.window.deleteLater()
+
+
+def test_program_starts_without_a_widget(start, monkeypatch):
+    monkeypatch.setattr(ShellClientSession, 'HOLD_INTERVAL', 800)
+    recorder = start(SHOW_SIZE, term_size=None)
+    process_events(0.4)
+    assert not recorder.output
+    wait_until(lambda: recorder.closed, timeout=2)
+    assert recorder.output.split() == [b'24', b'80']
+
+
+def test_program_with_a_given_size_starts_at_once(start, monkeypatch):
+    monkeypatch.setattr(ShellClientSession, 'HOLD_INTERVAL', 60_000)
+    recorder = start(SHOW_SIZE, term_size=(100, 30))
+    wait_until(lambda: recorder.closed, timeout=2)
+    assert recorder.output.split() == [b'30', b'100']
+
+
+def test_first_size_is_the_last_one_of_a_new_window(start, monkeypatch):
+    monkeypatch.setattr(ShellClientSession, 'HOLD_INTERVAL', 60_000)
+    recorder = start(SHOW_SIZE, term_size=None)
+    recorder.session.resize(50, 10)
+    time.sleep(0.2)
+    recorder.session.resize(60, 20)
+    wait_until(lambda: recorder.closed, timeout=2)
+    assert recorder.output.split() == [b'20', b'60']
+
+
+def test_close_before_the_first_size(start, monkeypatch):
+    monkeypatch.setattr(ShellClientSession, 'HOLD_INTERVAL', 60_000)
+    recorder = start(BASH, term_size=None)
+    recorder.session.close()
+    # Before it would be killed
+    wait_until(lambda: recorder.closed, timeout=1.5)
+    assert recorder.session._process.returncode == -signal.SIGHUP

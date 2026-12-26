@@ -59,6 +59,8 @@ class ShellClientSession(QtCore.QObject):
     CLOSING_CHECK_INTERVAL = 50
     # A shell that still runs this long after its terminal was closed is killed
     KILL_SECONDS = 2.0
+    # A new program waits for its size at most this long, in milliseconds
+    HOLD_INTERVAL = 300
 
     # Closing sessions, which must exist until their shells have ended. Their widgets can be
     # deleted earlier.
@@ -79,6 +81,10 @@ class ShellClientSession(QtCore.QObject):
         self._write_notifier = self._create_notifier(
             fd, QtCore.QSocketNotifier.Type.Write, self._write_input)
         self._write_notifier.setEnabled(False)
+
+        self._hold_timer = QtCore.QTimer(self)
+        self._hold_timer.setSingleShot(True)
+        self._hold_timer.timeout.connect(self._release)
 
         self._check_timer = QtCore.QTimer(self)
         self._check_timer.timeout.connect(self._check_exit)
@@ -102,6 +108,9 @@ class ShellClientSession(QtCore.QObject):
 
         program is a name or path, or a list with the program and its arguments. env
         replaces the environment of the application.
+
+        Without term_size, the program is held until the first call of resize(), but only for
+        a short time. A TerminalWidget calls it when it is shown.
 
         Connect to the signals before the next await, for example by creating the
         TerminalWidget. Output that arrives earlier is lost.
@@ -134,7 +143,25 @@ class ShellClientSession(QtCore.QObject):
             os.close(child_fd)
         logger.debug('Shell %s started, process %d, size %dx%d, terminal type %s', args[0],
                      process.pid, width, height, term_type)
-        return cls(fd, process)
+        session = cls(fd, process)
+        if term_size is None:
+            session._hold()
+        return session
+
+
+    def _hold(self) -> None:
+        """Stop the new program until its size is known.
+
+        Otherwise, it can read the default size, and prepare the screen for it after the
+        widget has its real size. vi then scrolls only the upper part of the screen.
+        """
+        logger.debug('Holding shell process %d until its size is known', self._process.pid)
+        self._process.send_signal(signal.SIGSTOP)
+        self._hold_timer.start(self.HOLD_INTERVAL)
+
+    def _release(self) -> None:
+        logger.debug('Continuing shell process %d', self._process.pid)
+        self._process.send_signal(signal.SIGCONT)
 
 
     def _create_notifier(self, fd: int, event_type: QtCore.QSocketNotifier.Type,
@@ -229,6 +256,10 @@ class ShellClientSession(QtCore.QObject):
         # The system can use the same number for another file from now on
         os.close(self._fd)
         self._fd = None
+        # A held program could not react to the hangup
+        if self._hold_timer.isActive():
+            self._hold_timer.stop()
+            self._release()
         self._kill_time = time.monotonic() + self.KILL_SECONDS
         # The signal is sent from the timer, because it can remove the caller of close()
         self._check_timer.start(self.CLOSING_CHECK_INTERVAL)
@@ -267,6 +298,11 @@ class ShellClientSession(QtCore.QObject):
     def resize(self, width: int, height: int, pixwidth: int = 0, pixheight: int = 0) -> None:
         if self._fd is not None:
             _set_size(self._fd, width, height, pixwidth, pixheight)
+            if self._hold_timer.isActive():
+                logger.debug('The first size of shell process %d is %dx%d', self._process.pid,
+                             width, height)
+                # Not now, because a new window can change its size several times at once
+                self._hold_timer.start(0)
 
     def pause_reading(self) -> None:
         """Stop sending dataReceived until resume_reading() is called."""
