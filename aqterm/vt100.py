@@ -205,6 +205,8 @@ class Terminal(object):
         # Mouse events that the program wants: 0 for none, 1000 for buttons, or 1002 for
         # buttons and drags. A reset compares this with the new mode.
         self.vt100_mode_mouse = 0
+        # Whether the alternate screen is shown. A hard reset logs if this changes.
+        self.vt100_mode_alt_screen = False
         self.reset_hard()
 
     # Reset functions
@@ -225,6 +227,8 @@ class Terminal(object):
         self.vt100_parse_state = ""
         self.vt100_parse_func = ""
         self.vt100_parse_param = ""
+        if self.vt100_mode_alt_screen:
+            logger.debug("Switched to the main screen")
         # A soft reset keeps the current screen, so it must not change this mode
         self.vt100_mode_alt_screen = False
         # Invoke other resets
@@ -837,14 +841,7 @@ class Terminal(object):
                 self.vt100_mode_column_switch = state
             elif m == '?47':
                 # Alternate screen mode
-                if ((state and not self.vt100_mode_alt_screen) or
-                    (not state and self.vt100_mode_alt_screen)):
-                    if state:
-                        self._main_cursor = (self.cy, self.cx)
-                    self.screen, self.screen2 = self.screen2, self.screen
-                    self._line_width = None
-                    self.vt100_saved, self.vt100_saved2 = self.vt100_saved2, self.vt100_saved
-                self.vt100_mode_alt_screen = state
+                self._switch_screen(state)
             elif m == '?67':
                 # Backspace/delete
                 self.vt100_mode_backspace = state
@@ -854,6 +851,45 @@ class Terminal(object):
             elif m == '?1006':
                 # SGR format for mouse reports
                 self.vt100_mode_mouse_sgr = state
+            elif m == '?1049':
+                # Alternate screen mode that also saves the cursor and clears the screen
+                if state:
+                    self._enter_alternate_screen()
+                else:
+                    self._leave_alternate_screen()
+
+    def _switch_screen(self, alternate: bool) -> None:
+        """Show the alternate or the main screen. The cursor does not move."""
+        if alternate == self.vt100_mode_alt_screen:
+            return
+        if alternate:
+            self._main_cursor = (self.cy, self.cx)
+        self.screen, self.screen2 = self.screen2, self.screen
+        self._line_width = None
+        # Each screen has its own DECSC position
+        self.vt100_saved, self.vt100_saved2 = self.vt100_saved2, self.vt100_saved
+        self.vt100_mode_alt_screen = alternate
+        logger.debug("Switched to the %s screen", "alternate" if alternate else "main")
+
+    def _enter_alternate_screen(self) -> None:
+        """Save the cursor like DECSC, and show a blank alternate screen."""
+        if self.vt100_mode_alt_screen:
+            return
+        self.esc_DECSC()
+        self._switch_screen(True)
+        self.clear(0, 0, self.h, self.w, constants.DEFAULTSGR)
+
+    def _leave_alternate_screen(self) -> None:
+        """Clear the alternate screen, show the main screen, and restore the cursor."""
+        if not self.vt100_mode_alt_screen:
+            return
+        # Mode ?47 does not clear the screen, so it would show the old text again
+        self.clear(0, 0, self.h, self.w, constants.DEFAULTSGR)
+        self._switch_screen(False)
+        # Without a position from a program, this resets the colors and modes
+        self.esc_DECRC()
+        if not self.vt100_saved['by_program']:
+            self.cursor_restore(*self._main_cursor)
 
     def _set_mouse_tracking(self, mode: int) -> None:
         if mode != self.vt100_mode_mouse:

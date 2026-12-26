@@ -648,8 +648,9 @@ def test_no_lines_are_lost(widget, session, size):
 
 @pytest.mark.parametrize('data', [
     b'\x1b[?47h' + numbered_lines(0, 200),
+    b'\x1b[?1049h' + numbered_lines(0, 200),
     b'\x1b[1;1H\x1b[5M',
-], ids=['alternate screen', 'deleted lines'])
+], ids=['alternate screen', 'alternate screen 1049', 'deleted lines'])
 def test_other_scrolling_adds_no_history(widget, session, data):
     show(widget, numbered_lines(0, 5))
     show(widget, data)
@@ -666,13 +667,31 @@ def test_scroll_bar_covers_the_history(widget, session):
     assert widget.text().splitlines()[0].rstrip() == 'line 0'
 
 
-@pytest.mark.parametrize('data', [b'text', b'\x1b[?47h' + numbered_lines(0, 200)],
-                         ids=['text', 'alternate screen'])
+@pytest.mark.parametrize('data', [
+    b'text',
+    b'\x1b[?47h' + numbered_lines(0, 200),
+    b'\x1b[?1049h' + numbered_lines(0, 200),
+], ids=['text', 'alternate screen', 'alternate screen 1049'])
 def test_view_stays_when_no_lines_are_saved(widget, session, data):
     show(widget, numbered_lines(0, 200))
     widget.scrollBar.setValue(5)
     show(widget, data)
     assert widget.scrollBar.value() == 5
+
+
+def test_text_and_cursor_come_back_after_a_full_screen_program(widget, session):
+    show(widget, numbered_lines(0, 200) + b'\x1b[31mprompt> ')
+    screen, history = list(widget._screen), list(widget._screen_history)
+    cursor, maximum = widget._cursor_rect, widget.scrollBar.maximum()
+    assert maximum > 0
+    show(widget, b'\x1b[?1049h\x1b[44m\x1b[2J\x1b[H' + numbered_lines(500, 700))
+    assert 500 < min(line_numbers(widget._screen))
+    assert widget._cursor_rect != cursor
+    show(widget, b'\x1b[?1049l')
+    assert widget._screen == screen
+    assert widget._screen_history == history
+    assert widget._cursor_rect == cursor
+    assert widget.scrollBar.maximum() == widget.scrollBar.value() == maximum
 
 
 def test_view_moves_to_the_newest_line(widget, session):

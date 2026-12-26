@@ -400,7 +400,7 @@ def random_fragment(rng):
     """Return random text, a control character, or an escape sequence."""
     finals = '@ABCDEFGHIJKLMPSTWXZ`abcdefghlmnrsux'
     escapes = ['7', '8', 'D', 'E', 'H', 'M', 'N', 'Z', 'c', '=', '>', '#8', '(0', '(B', ')0']
-    modes = ['4', '20', '?1', '?3', '?6', '?7', '?40', '?47', '?67']
+    modes = ['4', '20', '?1', '?3', '?6', '?7', '?40', '?47', '?67', '?1049']
 
     def params():
         numbers = ['', '0', '1', '2', '5', '8', '20', '21', '38', '48', '255', '99999', '4:3']
@@ -754,26 +754,34 @@ def test_shorter_window_saves_the_top_lines(rows_term):
     assert history_text(rows_term) == ['r0', 'r1']
 
 
+ALTERNATE_MODES = pytest.mark.parametrize('mode', [b'\x1b[?47', b'\x1b[?1049'],
+                                          ids=['47', '1049'])
+
+
+@ALTERNATE_MODES
 @pytest.mark.parametrize('region', [b'', b'\x1b[1;3r', b'\x1b[2;4r'])
 @pytest.mark.parametrize('sequence', SCROLL_ONE_LINE + [b'\x1b[99S', b'\x1b[M', b'\x1b[2J'])
-def test_alternate_screen_saves_nothing(rows_term, region, sequence):
+def test_alternate_screen_saves_nothing(rows_term, mode, region, sequence):
     bottom = {b'': b'5', b'\x1b[1;3r': b'3', b'\x1b[2;4r': b'4'}[region]
-    rows_term.write(b'\x1b[?47h' + region + b'\x1b[' + bottom + b';1H' + sequence)
+    rows_term.write(mode + b'h' + region + b'\x1b[' + bottom + b';1H' + sequence)
     assert history_text(rows_term) == []
 
 
-@pytest.mark.parametrize('reset', [b'\x1b[!p', b'\x1b[!p\x1b[?47h'])
-def test_soft_reset_keeps_the_alternate_screen(rows_term, reset):
-    rows_term.write(b'\x1b[?47h' + reset + b'\x1b[5;1H\n\n')
+@ALTERNATE_MODES
+@pytest.mark.parametrize('enter_again', [False, True])
+def test_soft_reset_keeps_the_alternate_screen(rows_term, mode, enter_again):
+    rows_term.write(mode + b'h\x1b[!p' + (mode + b'h' if enter_again else b''))
+    rows_term.write(b'\x1b[5;1H\n\n')
     assert history_text(rows_term) == []
-    rows_term.write(b'\x1b[?47l')
+    rows_term.write(mode + b'l')
     assert row_text(rows_term, 0) == 'r0'
     rows_term.write(b'\x1b[5;1H\n')
     assert history_text(rows_term) == ['r0']
 
 
-def test_hard_reset_leaves_the_alternate_screen(rows_term):
-    rows_term.write(b'\x1b[?47h\x1bcnew\x1b[5;1H\n')
+@ALTERNATE_MODES
+def test_hard_reset_leaves_the_alternate_screen(rows_term, mode):
+    rows_term.write(mode + b'h\x1bcnew\x1b[5;1H\n')
     assert history_text(rows_term) == ['new']
 
 
@@ -878,12 +886,13 @@ def resize_without_keeping_the_text(term):
                                    lambda term: term.write(b'\x1b[?40h\x1b[?3h'),
                                    lambda term: term.write(b'\x1bc')],
                          ids=['set_size', 'set_size without text', 'DECCOLM', 'RIS'])
-def test_clearing_the_screens_ignores_the_current_color(term, clear):
+@ALTERNATE_MODES
+def test_clearing_the_screens_ignores_the_current_color(term, clear, mode):
     # A full-screen program such as mc is drawing in color when the size changes
-    term.write(b'\x1b[?47h\x1b[30;46m')
+    term.write(mode + b'h\x1b[30;46m')
     clear(term)
     assert set(term.screen[term.ATTRIBUTES]) == {constants.DEFAULTSGR}
-    term.write(b'\x1b[?47l')
+    term.write(mode + b'l')
     assert set(term.screen[term.ATTRIBUTES]) == {constants.DEFAULTSGR}
 
 
@@ -998,7 +1007,7 @@ def test_replaced_progress_line_is_a_new_line():
 
 @pytest.mark.parametrize('sequence', [
     b'\x1b[1;1H\x1b[K', b'\x1b[1;1H\x1b[X', b'\x1b[2;1H\x1b[1J', b'\x1b[2J', b'\x1b#8',
-    b'\x1bc', b'\x1b[?40h\x1b[?3h', b'\x1b[?47h\x1bc',
+    b'\x1bc', b'\x1b[?40h\x1b[?3h', b'\x1b[?47h\x1bc', b'\x1b[?1049h\x1bc',
     b'\x1b[1;1H\x1b[M', b'\x1b[1;1H\x1b[L', b'\x1b[T', b'\x1b[1;1H\x1bM',
 ])
 def test_scrollback_does_not_continue_on_changed_rows(continued_term, sequence):
@@ -1009,6 +1018,7 @@ def test_scrollback_does_not_continue_on_changed_rows(continued_term, sequence):
 @pytest.mark.parametrize('sequence', [
     b'\x1b[1;2H\x1b[K', b'\x1b[2;1H\x1b[K', b'\x1b[2;1H\x1b[M', b'\x1b[1;1Hx', b'\x1b[!p',
     b'\x1b[?47h\x1b[2J\x1b[1;1H\x1b[M\x1b[L\x1b[T\x1bM\x1b[99S\x1b#8',
+    b'\x1b[?1049h\x1b[2J\x1b[1;1H\x1b[M\x1b[L\x1b[T\x1bM\x1b[99S\x1b#8', b'\x1b[?1049h',
 ])
 def test_scrollback_still_continues_after_other_changes(continued_term, sequence):
     continued_term.write(sequence)
@@ -1764,15 +1774,17 @@ def test_text_is_the_same_after_returning_to_the_first_size(seed):
     first, last = line_with_cursor(term, rows)
     column, smallest = term.cx, term.w
     alternate = rng.random() < 0.3
+    enter, leave = rng.choice([(b'\x1b7\x1b[?47h', b'\x1b[?47l\x1b8'),
+                               (b'\x1b[?1049h', b'\x1b[?1049l')])
     if alternate:
-        term.write(b'\x1b7\x1b[?47h\x1b[2J\x1b[H')
+        term.write(enter + b'\x1b[2J\x1b[H')
     for _ in range(rng.randrange(1, 6)):
         term.set_size(rng.randrange(2, 30), rng.randrange(2, 12))
         assert_buffer_sizes(term)
         smallest = min(smallest, term.w)
     term.set_size(*size)
     if alternate:
-        term.write(b'\x1b[?47l\x1b8')
+        term.write(leave)
     after = all_rows(term)
     first_after, last_after = line_with_cursor(term, after)
     assert after[:first_after] == rows[:first]
@@ -1837,6 +1849,224 @@ def test_text_colors_never_reach_the_edge_of_a_wide_window(seed):
     term.set_size(400, 5)
     for row in all_rows(term):
         assert row[term.ATTRIBUTES][-1] == constants.DEFAULTSGR
+
+
+# Alternate screen with mode ?1049
+
+ENTER, LEAVE = b'\x1b[?1049h', b'\x1b[?1049l'
+RED = constants.SGR49 | 0x100
+GREEN = constants.SGR49 | 0x200
+# Changes the text, the colors, the cursor, the character set, origin mode, and autowrap
+PROGRAM = b'\x1b[0;1;44m\x1b(B\x0f\x1b[2Jprogram\x1b[?6h\x1b[?7l\x1b[3;3H'
+DEFAULT_STATE = (constants.DEFAULTSGR, 0, [0, 0], True, False)
+
+
+def saved_state(term):
+    """Return everything except for the position that DECSC saves."""
+    return (term.attr, term.vt100_charset_g_sel, term.vt100_charset_g[:],
+            term.vt100_mode_autowrap, term.vt100_mode_origin)
+
+
+def everything(term):
+    """Return a copy of the shown screen, the position, and the state that DECSC saves."""
+    return [cells[:] for cells in term.screen], (term.cy, term.cx), saved_state(term)
+
+
+def assert_blank(term):
+    assert set(term.screen[term.CHARACTERS]) == {0x20}
+    assert set(term.screen[term.ATTRIBUTES]) == {constants.DEFAULTSGR}
+
+
+def test_1049_shows_a_blank_screen_and_restores_the_main_screen(rows_term, feed):
+    rows_term.write(b'\x1b[31m\x1b)0\x0e\x1b[2;4H')
+    screen, position, state = everything(rows_term)
+    feed(rows_term, ENTER)
+    assert_blank(rows_term)
+    assert ((rows_term.cy, rows_term.cx), saved_state(rows_term)) == (position, state)
+    feed(rows_term, PROGRAM)
+    assert saved_state(rows_term) != state
+    feed(rows_term, LEAVE)
+    assert everything(rows_term) == (screen, position, state)
+    # The graphical character set is active again too
+    rows_term.write(b'q')
+    assert row_text(rows_term, 1) == 'r1 \u2014'
+    assert cell_attr(rows_term, 1, 3) == RED
+
+
+def test_1049_removes_old_text_with_the_default_colors(rows_term):
+    rows_term.write(b'\x1b[?47h\x1b[41m\x1b[2Jold\x1b[?47l\x1b[44m' + ENTER)
+    assert_blank(rows_term)
+
+
+@ALTERNATE_MODES
+def test_leaving_with_1049_clears_the_alternate_screen(rows_term, mode):
+    # The background color of the program must not stay either
+    rows_term.write(mode + b'h' + PROGRAM + LEAVE)
+    assert text_rows(rows_term) == ([], ['r0', 'r1', 'r2', 'r3', 'r4'])
+    rows_term.write(b'\x1b[?47h')
+    assert_blank(rows_term)
+
+
+@pytest.mark.parametrize('modes', ['?1;1049', '?1049;1'])
+def test_1049_combined_with_another_mode(rows_term, feed, modes):
+    feed(rows_term, b'\x1b[%sh' % modes.encode())
+    assert_blank(rows_term)
+    assert rows_term.vt100_mode_cursorkey
+    feed(rows_term, PROGRAM + b'\x1b[%sl' % modes.encode())
+    assert text_rows(rows_term) == ([], ['r0', 'r1', 'r2', 'r3', 'r4'])
+    assert (rows_term.cy, rows_term.cx) == (4, 2)
+    assert not rows_term.vt100_mode_cursorkey
+
+
+def test_1049_with_the_terminfo_strings(rows_term, feed):
+    # smcup and rmcup of xterm-256color
+    before = everything(rows_term)
+    feed(rows_term, b'\x1b[?1049h\x1b[22;0;0t')
+    assert_blank(rows_term)
+    feed(rows_term, PROGRAM + b'\x1b[?1049l\x1b[23;0;0t')
+    assert everything(rows_term) == before
+    assert rows_term.read() == b''
+
+
+def test_1049_keeps_pending_wrap(rows_term):
+    rows_term.write(b'\x1b[2;1H' + b'x' * 10 + ENTER + b'\x1b[H' + LEAVE + b'y')
+    assert text_rows(rows_term)[1] == ['r0', 'x' * 10, 'y2', 'r3', 'r4']
+    assert marked_rows(rows_term) == [1]
+
+
+@pytest.mark.parametrize('before, inside, autowrap, origin', [
+    (b'\x1b[?6h\x1b[?7l', b'\x1b[?6l\x1b[?7h', False, True),
+    (b'', b'\x1b[?6h\x1b[?7l', True, False),
+])
+def test_1049_restores_origin_mode_and_autowrap(rows_term, before, inside, autowrap, origin):
+    rows_term.write(before + ENTER + inside + LEAVE)
+    assert (rows_term.vt100_mode_autowrap, rows_term.vt100_mode_origin) == (autowrap, origin)
+
+
+@ALTERNATE_MODES
+def test_entering_with_1049_on_the_alternate_screen_does_nothing(rows_term, mode):
+    rows_term.write(mode + b'h' + PROGRAM)
+    before = everything(rows_term)
+    rows_term.write(ENTER)
+    assert everything(rows_term) == before
+    rows_term.write(LEAVE)
+    assert text_rows(rows_term)[1] == ['r0', 'r1', 'r2', 'r3', 'r4']
+    assert (rows_term.cy, rows_term.cx) == (4, 2)
+
+
+@pytest.mark.parametrize('start', [b'', b'\x1b7', ENTER + LEAVE],
+                         ids=['nothing saved', 'DECSC', 'second time'])
+def test_leaving_with_1049_on_the_main_screen_does_nothing(rows_term, start):
+    rows_term.write(start + b'\x1b[31m\x1b[2;4Hnew')
+    before = everything(rows_term)
+    rows_term.write(LEAVE)
+    assert everything(rows_term) == before
+
+
+# The cursor is at (4, 2) and red when the main screen is left for the last time
+@pytest.mark.parametrize('data, position, attr', [
+    (ENTER + PROGRAM + b'\x1b[?47l\x1b8', (4, 2), RED),
+    (b'\x1b[?47h' + PROGRAM + LEAVE, (4, 2), constants.DEFAULTSGR),
+    (b'\x1b[32m\x1b[2;4H' + ENTER + LEAVE + b'\x1b[31m\x1b[5;3H\x1b[?47h' + PROGRAM + LEAVE,
+     (1, 3), GREEN),
+    (b'\x1b[32m\x1b[2;4H\x1b7\x1b[31m\x1b[5;3H\x1b[?47h' + PROGRAM + LEAVE, (1, 3), GREEN),
+    (b'\x1b[32m\x1b[2;4H\x1b7\x1b[31m\x1b[5;3H' + ENTER + PROGRAM + LEAVE + b'\x1b[H\x1b[m\x1b8',
+     (4, 2), RED),
+    (ENTER + PROGRAM + b'\x1b7' + LEAVE, (4, 2), RED),
+    (ENTER + PROGRAM + b'\x1b7' + LEAVE + b'\x1b[H\x1b[m\x1b8', (4, 2), RED),
+    (ENTER + PROGRAM + b'\x1b[!p' + LEAVE, (4, 2), constants.DEFAULTSGR),
+], ids=['1049h 47l DECRC', '47h 1049l', '1049h 1049l 47h 1049l', 'DECSC 47h 1049l',
+        'DECSC 1049h 1049l DECRC', 'DECSC inside', 'DECSC inside and DECRC after',
+        'soft reset'])
+def test_position_and_colors_after_leaving(rows_term, feed, data, position, attr):
+    rows_term.write(b'\x1b[31m')
+    feed(rows_term, data)
+    assert text_rows(rows_term) == ([], ['r0', 'r1', 'r2', 'r3', 'r4'])
+    assert ((rows_term.cy, rows_term.cx), rows_term.attr) == (position, attr)
+
+
+@pytest.mark.parametrize('data', [b'\x1b[?47h' + PROGRAM, ENTER + PROGRAM + b'\x1b[!p\x1b[H'],
+                         ids=['47h', 'soft reset'])
+def test_leaving_with_1049_without_a_saved_position_resets_the_state(rows_term, data):
+    rows_term.write(b'\x1b[31m\x1b)0\x0e\x1b[?6h\x1b[?7l\x1b[2;4H' + data)
+    # The program turns everything on that has to be reset
+    rows_term.write(b'\x1b[42m\x1b)0\x0e\x1b[?6h\x1b[?7l' + LEAVE + b'q')
+    assert saved_state(rows_term) == DEFAULT_STATE
+    assert (rows_term.cy, rows_term.cx) == (1, 4)
+    assert row_text(rows_term, 1) == 'r1 q'
+
+
+def test_region_stays_active_after_leaving_with_1049(rows_term):
+    rows_term.write(ENTER + b'\x1b[2;4r' + LEAVE)
+    assert (rows_term.scroll_area_y0, rows_term.scroll_area_y1) == (1, 4)
+
+
+@pytest.mark.parametrize('sizes, rows, position', [
+    ([(3, 4)], ['abc', 'def', 'g', '>'], (3, 1)),
+    ([(3, 3), (5, 2), (8, 4)], ['abcdefg', '>', '', ''], (1, 1)),
+])
+def test_cursor_moves_with_its_text_until_leaving_with_1049(sizes, rows, position):
+    term = resized('abcdefg\r\n>\x1b[?1049h\x1b[Hprogram\x1b[H', *sizes)
+    term.write(LEAVE)
+    assert text_rows(term) == ([], rows)
+    assert (term.cy, term.cx) == position
+
+
+def test_main_cursor_moves_with_its_text_if_no_position_is_saved():
+    term = resized('abcdefg\r\n>\x1b[?47h\x1b[Hprogram\x1b[H', (3, 4))
+    term.write(LEAVE)
+    assert text_rows(term) == ([], ['abc', 'def', 'g', '>'])
+    assert (term.cy, term.cx) == (3, 1)
+
+
+@ALTERNATE_MODES
+def test_leaving_with_1049_after_a_resize_without_keeping_the_text(mode):
+    term = Terminal(10, 5, keep_text_on_resize=False)
+    term.write(b'\x1b[5;9Hx' + mode + b'htext')
+    term.set_size(4, 3)
+    assert_blank(term)
+    term.write(LEAVE)
+    assert_blank(term)
+    assert 0 <= term.cx < 4 and 0 <= term.cy < 3
+    term.write(b'ab')
+    assert_buffer_sizes(term)
+
+
+def test_output_with_1049_is_not_in_the_scrollback(rows_term):
+    rows_term.write(ENTER + b'line\r\n' * 20 + LEAVE)
+    assert text_rows(rows_term) == ([], ['r0', 'r1', 'r2', 'r3', 'r4'])
+    rows_term.write(b'\n')
+    assert history_text(rows_term) == ['r0']
+
+
+def test_leaving_with_1049_after_a_hard_reset_does_nothing(rows_term):
+    rows_term.write(ENTER + PROGRAM + b'\x1bcnew\x1b[31m')
+    before = everything(rows_term)
+    rows_term.write(LEAVE)
+    assert everything(rows_term) == before
+
+
+def test_mode_47_saves_and_restores_nothing(rows_term):
+    rows_term.write(b'\x1b[32m\x1b[2;4H\x1b7\x1b[31m\x1b[5;3H\x1b[?47h')
+    assert ((rows_term.cy, rows_term.cx), rows_term.attr) == ((4, 2), RED)
+    rows_term.write(PROGRAM)
+    _, position, state = everything(rows_term)
+    rows_term.write(b'\x1b[?47l')
+    assert ((rows_term.cy, rows_term.cx), saved_state(rows_term)) == (position, state)
+    rows_term.write(b'\x1b8')
+    assert ((rows_term.cy, rows_term.cx), rows_term.attr) == ((1, 3), GREEN)
+
+
+def test_changed_screen_is_logged(caplog):
+    caplog.set_level('DEBUG', logger='aqterm.vt100')
+    term = Terminal(80, 24)
+    term.write(b'\x1b[?47l' + LEAVE + b'\x1b[!p\x1bc')
+    assert caplog.records == []
+    term.write(ENTER + ENTER + b'\x1b[?47h\x1b[!psecret' + LEAVE + LEAVE + b'\x1b[?47l')
+    term.write(b'\x1b[?47h\x1b[?47l' + ENTER + b'\x1bc\x1bc')
+    to_alternate = 'Switched to the alternate screen'
+    to_main = 'Switched to the main screen'
+    assert [record.getMessage() for record in caplog.records] == [to_alternate, to_main] * 3
 
 
 # Mouse modes
