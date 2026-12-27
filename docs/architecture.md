@@ -20,6 +20,24 @@ one job.
 The engine in `vt100.py` must stay independent of Qt, and session classes must not
 interpret terminal output. Import Qt through `qtpy`, so that PyQt6 and PySide6 both work.
 
+## Classes of the engine
+
+`vt100.py` has three classes. Each one extends the class above it in this table:
+
+| Class      | Responsibility                                                              |
+|------------|-----------------------------------------------------------------------------|
+| `_Parser`  | Decodes UTF-8, and finds the characters and sequences in the output         |
+| `_Screen`  | Stores cells, cursor, modes, and scrollback, and has the sequence handlers  |
+| `Terminal` | Has the public methods, and turns keys, mouse events, and pastes into bytes |
+
+`_Parser` does not know what a sequence means. It calls `_print()` for a character,
+`_execute()` for a control character, and `_dispatch_esc()` or `_dispatch_csi()` for a
+sequence. `_Screen` defines these four methods. Apart from them, no class calls methods of
+a class that extends it.
+
+Of these classes, only `Terminal` is public. All methods with a leading underscore can
+change at any time.
+
 ## Data flow
 
 ```text
@@ -92,10 +110,11 @@ second.
 
 ## Adding an escape sequence
 
-1. Add a method to `Terminal`, such as `_csi_ECH`, named after the standard abbreviation.
+1. Add a method to `_Screen`, such as `_csi_ECH`, named after the standard abbreviation.
 2. Register it in the `CSI_HANDLERS` or `ESC_HANDLERS` table.
 3. Handle missing parameters, and keep positions inside the screen.
-4. Add a test to `tests/test_vt100.py`.
+4. Add a test to `tests/test_vt100.py`. Changes of the parser itself belong in
+   `tests/test_vt100_parser.py`.
 5. Update [Terminal support](terminal-support.md).
 
 ## Development commands
