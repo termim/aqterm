@@ -848,7 +848,7 @@ def test_lines_match_a_simple_version():
             data = rng.choice(['\u4e2d' * 9, 'a\u4e2d\x1b[32mb', '\ud800\x1b[31mx'])
         term.write(data.encode('utf-8', 'surrogatepass'))
         for y in range(term.h):
-            chars, attrs = term.peek(y, 0, y + 1, term.w)
+            chars, attrs = term._peek(y, 0, y + 1, term.w)
             line = term._dump_line(chars, attrs)
             assert line == dump_line_cell_by_cell(term, chars, attrs)
             wide += 0 in chars
@@ -865,7 +865,7 @@ def test_lines_match_a_simple_version():
 def test_line_matches_a_simple_version(data):
     term = Terminal(6, 2)
     term.write(data.encode('utf-8', 'surrogatepass'))
-    row = term.peek(0, 0, 1, term.w)
+    row = term._peek(0, 0, 1, term.w)
     assert term._dump_line(*row) == dump_line_cell_by_cell(term, *row)
 
 
@@ -1091,7 +1091,7 @@ def is_marked(row):
 
 def marked_rows(term):
     """Return the rows of the screen that continue on the next row."""
-    return [y for y in range(term.h) if is_marked(term.peek(y, 0, y + 1, term.w))]
+    return [y for y in range(term.h) if is_marked(term._peek(y, 0, y + 1, term.w))]
 
 
 def marked_history(term):
@@ -1968,7 +1968,7 @@ def line_with_cursor(term, rows):
 
 
 def all_rows(term):
-    return list(term._history) + [term.peek(y, 0, y + 1, term.w) for y in range(term.h)]
+    return list(term._history) + [term._peek(y, 0, y + 1, term.w) for y in range(term.h)]
 
 
 @pytest.mark.parametrize('seed', range(150))

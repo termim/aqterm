@@ -92,7 +92,7 @@ second.
 
 ## Adding an escape sequence
 
-1. Add a method to `Terminal`, such as `csi_ECH`, named after the standard abbreviation.
+1. Add a method to `Terminal`, such as `_csi_ECH`, named after the standard abbreviation.
 2. Register it in the `vt100_csi` or `vt100_esc` table.
 3. Handle missing parameters, and keep positions inside the screen.
 4. Add a test to `tests/test_vt100.py`.

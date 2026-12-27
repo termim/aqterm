@@ -100,75 +100,75 @@ class Terminal(object):
             0x2260, 0xa3, 0xb7, 0x7f
         ]
         self.vt100_esc = {
-            '#8':       self.esc_DECALN,
-            '(A':       self.esc_G0_0,
-            '(B':       self.esc_G0_1,
-            '(0':       self.esc_G0_2,
-            '(1':       self.esc_G0_3,
-            '(2':       self.esc_G0_4,
-            ')A':       self.esc_G1_0,
-            ')B':       self.esc_G1_1,
-            ')0':       self.esc_G1_2,
-            ')1':       self.esc_G1_3,
-            ')2':       self.esc_G1_4,
-            '7':        self.esc_DECSC,
-            '8':        self.esc_DECRC,
-            '=':        self.esc_DECKPAM,
-            '>':        self.esc_DECKPNM,
-            'D':        self.esc_IND,
-            'E':        self.esc_NEL,
-            'H':        self.esc_HTS,
-            'M':        self.esc_RI,
-            'N':        self.esc_SS2,
-            'O':        self.esc_SS3,
-            'P':        self.esc_DCS,
-            'X':        self.esc_SOS,
-            'Z':        self.esc_DECID,
-            '[':        self.esc_CSI,
-            '\\':       self.esc_ST,
-            ']':        self.esc_OSC,
-            '^':        self.esc_PM,
-            '_':        self.esc_APC,
-            'c':        self.reset_hard,
+            '#8':       self._esc_DECALN,
+            '(A':       self._esc_G0_0,
+            '(B':       self._esc_G0_1,
+            '(0':       self._esc_G0_2,
+            '(1':       self._esc_G0_3,
+            '(2':       self._esc_G0_4,
+            ')A':       self._esc_G1_0,
+            ')B':       self._esc_G1_1,
+            ')0':       self._esc_G1_2,
+            ')1':       self._esc_G1_3,
+            ')2':       self._esc_G1_4,
+            '7':        self._esc_DECSC,
+            '8':        self._esc_DECRC,
+            '=':        self._esc_DECKPAM,
+            '>':        self._esc_DECKPNM,
+            'D':        self._esc_IND,
+            'E':        self._esc_NEL,
+            'H':        self._esc_HTS,
+            'M':        self._esc_RI,
+            'N':        self._esc_SS2,
+            'O':        self._esc_SS3,
+            'P':        self._esc_DCS,
+            'X':        self._esc_SOS,
+            'Z':        self._esc_DECID,
+            '[':        self._esc_CSI,
+            '\\':       self._esc_ST,
+            ']':        self._esc_OSC,
+            '^':        self._esc_PM,
+            '_':        self._esc_APC,
+            'c':        self._reset_hard,
         }
         self.vt100_csi = {
-            '@':        self.csi_ICH,
-            'A':        self.csi_CUU,
-            'B':        self.csi_CUD,
-            'C':        self.csi_CUF,
-            'D':        self.csi_CUB,
-            'E':        self.csi_CNL,
-            'F':        self.csi_CPL,
-            'G':        self.csi_CHA,
-            'H':        self.csi_CUP,
-            'I':        self.csi_CHT,
-            'J':        self.csi_ED,
-            'K':        self.csi_EL,
-            'L':        self.csi_IL,
-            'M':        self.csi_DL,
-            'P':        self.csi_DCH,
-            'S':        self.csi_SU,
-            'T':        self.csi_SD,
-            'W':        self.csi_CTC,
-            'X':        self.csi_ECH,
-            'Z':        self.csi_CBT,
-            '`':        self.csi_HPA,
-            'a':        self.csi_HPR,
-            'b':        self.csi_REP,
-            'c':        self.csi_DA,
-            'd':        self.csi_VPA,
-            'e':        self.csi_VPR,
-            'f':        self.csi_HVP,
-            'g':        self.csi_TBC,
-            'h':        self.csi_SM,
-            'l':        self.csi_RM,
-            'm':        self.csi_SGR,
-            'n':        self.csi_DSR,
-            'r':        self.csi_DECSTBM,
-            's':        self.csi_SCP,
-            'u':        self.csi_RCP,
-            'x':        self.csi_DECREQTPARM,
-            '!p':       self.csi_DECSTR,
+            '@':        self._csi_ICH,
+            'A':        self._csi_CUU,
+            'B':        self._csi_CUD,
+            'C':        self._csi_CUF,
+            'D':        self._csi_CUB,
+            'E':        self._csi_CNL,
+            'F':        self._csi_CPL,
+            'G':        self._csi_CHA,
+            'H':        self._csi_CUP,
+            'I':        self._csi_CHT,
+            'J':        self._csi_ED,
+            'K':        self._csi_EL,
+            'L':        self._csi_IL,
+            'M':        self._csi_DL,
+            'P':        self._csi_DCH,
+            'S':        self._csi_SU,
+            'T':        self._csi_SD,
+            'W':        self._csi_CTC,
+            'X':        self._csi_ECH,
+            'Z':        self._csi_CBT,
+            '`':        self._csi_HPA,
+            'a':        self._csi_HPR,
+            'b':        self._csi_REP,
+            'c':        self._csi_DA,
+            'd':        self._csi_VPA,
+            'e':        self._csi_VPR,
+            'f':        self._csi_HVP,
+            'g':        self._csi_TBC,
+            'h':        self._csi_SM,
+            'l':        self._csi_RM,
+            'm':        self._csi_SGR,
+            'n':        self._csi_DSR,
+            'r':        self._csi_DECSTBM,
+            's':        self._csi_SCP,
+            'u':        self._csi_RCP,
+            'x':        self._csi_DECREQTPARM,
+            '!p':       self._csi_DECSTR,
         }
         self.vt100_keyfilter_ansikeys = {
             '~':'~',
@@ -229,7 +229,7 @@ class Terminal(object):
         self.utf8_char = 0
         # Replies for the host. A reset must not discard replies that are waiting.
         self.vt100_out = ""
-        # Rows that left the top of the main screen, as returned by peek(). A reset must
+        # Rows that left the top of the main screen, as returned by _peek(). A reset must
         # not discard them.
         self._history = collections.deque(maxlen=history_lines)
         # Number of these rows that take_history() has not returned yet
@@ -250,10 +250,10 @@ class Terminal(object):
         self.vt100_mode_alternate_scroll = True
         # Whether the alternate screen is shown. A hard reset logs if this changes.
         self.vt100_mode_alt_screen = False
-        self.reset_hard()
+        self._reset_hard()
 
     # Reset functions
-    def reset_hard(self):
+    def _reset_hard(self):
         # constants.py describes the bits
         self.attr = constants.DEFAULTSGR
         # Key filter
@@ -270,15 +270,15 @@ class Terminal(object):
         # A soft reset keeps the current screen, so it must not change this mode
         self.vt100_mode_alt_screen = False
         # Invoke other resets
-        self.reset_screen()
-        self.reset_soft()
+        self._reset_screen()
+        self._reset_soft()
 
-    def reset_soft(self):
+    def _reset_soft(self):
         self.attr = constants.DEFAULTSGR
         # Scroll parameters
         self.scroll_area_y0 = 0
         self.scroll_area_y1 = self.h
-        self._scroll_area_down = self._scroll_area_up = 0
+        self._scrolled_down = self._scrolled_up = 0
         # Character sets
         self.vt100_charset_is_single_shift = False
         self.vt100_charset_is_graphical = False
@@ -302,16 +302,16 @@ class Terminal(object):
         self.vt100_saved_cx = 0
         self.vt100_saved_cy = 0
         # Init DECSC state
-        self.esc_DECSC()
+        self._esc_DECSC()
         self.vt100_saved2 = self.vt100_saved
-        self.esc_DECSC()
+        self._esc_DECSC()
         # A resize only moves positions that a program has saved
         self.vt100_saved['by_program'] = self.vt100_saved2['by_program'] = False
         # The screen on which SCP saved the position (True: alternate), or None
         self._scp_alt_screen = None
 
-    def reset_screen(self):
-        # Screens. Unlike clear(), do not use the current color: it may belong to a program
+    def _reset_screen(self):
+        # Screens. Unlike _clear(), do not use the current color: it may belong to a program
         # on the alternate screen, and would stay on the main screen after its end.
         self.screen = (array.array('i', [ 0x20 ] * self.w * self.h),
                     array.array('q', [ constants.DEFAULTSGR ] * self.w * self.h))
@@ -334,7 +334,7 @@ class Terminal(object):
         self.tab_stops = list(range(0, self.w, 8))
 
     # UTF-8 functions
-    def utf8_decode(self, d):
+    def _utf8_decode(self, d):
         o = ''
         for char in d:
             #char = ord(c)
@@ -365,7 +365,7 @@ class Terminal(object):
                 o += '?'
         return o
 
-    def utf8_encode(self, d):
+    def _utf8_encode(self, d):
         try:
             return d.encode(constants.ENCODING)
         except UnicodeEncodeError:
@@ -381,10 +381,10 @@ class Terminal(object):
         return char >= FIRST_WIDE_CHARACTER and is_wide(chr(char))
 
     # Low-level terminal functions
-    def peek(self, y0, x0, y1, x1):
+    def _peek(self, y0, x0, y1, x1):
         return self.screen[self.CHARACTERS][self.w * y0 + x0:self.w * (y1 - 1) + x1], self.screen[self.ATTRIBUTES][self.w * y0 + x0:self.w * (y1 - 1) + x1]
 
-    def poke(self, y, x, c, a):
+    def _poke(self, y, x, c, a):
         """Change cells. A wide character that loses one of its two cells becomes blank."""
         if not c:
             return
@@ -404,27 +404,27 @@ class Terminal(object):
         if self._is_wide(c[-1]):
             chars[end - 1] = 0x20
 
-    def fill(self, y0, x0, y1, x1, char, attr):
+    def _fill(self, y0, x0, y1, x1, char, attr):
         n = self.w * (y1 - y0 - 1) + (x1 - x0)
-        self.poke(y0, x0,
+        self._poke(y0, x0,
             array.array('i', [ char ] * n),
             array.array('q', [ attr ] * n))
 
-    def clear(self, y0, x0, y1, x1, attr=None):
+    def _clear(self, y0, x0, y1, x1, attr=None):
         """Clear cells with the current background color, unless attr is given.
 
         All other current attributes are ignored, including inverse.
         """
         if attr is None:
             attr = constants.SGR39 | self.attr & constants.BACKGROUND
-        self.fill(y0, x0, y1, x1, 0x20, attr)
+        self._fill(y0, x0, y1, x1, 0x20, attr)
 
-    def erase(self, y0, x0, y1, x1):
+    def _erase(self, y0, x0, y1, x1):
         """Clear cells for a program.
 
         A line no longer continues on a row that lost its first cell.
         """
-        self.clear(y0, x0, y1, x1)
+        self._clear(y0, x0, y1, x1)
         if x0 == 0:
             self._unmark_row(y0 - 1)
         if y1 - y0 > 1:
@@ -647,19 +647,19 @@ class Terminal(object):
         if alt:
             self.screen, self.screen2 = alt_screen, main_screen
             self._main_cursor = cursor
-            self.cursor_restore(self.cy, self.cx)
+            self._cursor_restore(self.cy, self.cx)
         else:
             self.screen, self.screen2 = main_screen, alt_screen
             self.cy, self.cx = cursor
 
     # Scrolling functions
-    def scroll_area_up(self, y0, y1, n = 1, attr = None):
+    def _scroll_area_up(self, y0, y1, n = 1, attr = None):
         n = min(y1-y0, n)
-        self.poke(y0, 0, *self.peek(y0 + n, 0, y1, self.w))
-        self.clear(y1-n, 0, y1, self.w, attr)
-        self._scroll_area_up += n
+        self._poke(y0, 0, *self._peek(y0 + n, 0, y1, self.w))
+        self._clear(y1-n, 0, y1, self.w, attr)
+        self._scrolled_up += n
 
-    def scroll_up(self, n = 1, wrapping = False):
+    def _scroll_up(self, n = 1, wrapping = False):
         """Scroll the region up, and save the lines that leave the top of the main screen.
 
         Set wrapping if the last row of the region continues on the new row.
@@ -673,112 +673,112 @@ class Terminal(object):
             self._unmark_row(y1 - 1)
         if y0 == 0 and not self.vt100_mode_alt_screen:
             for y in range(min(n, y1)):
-                self._history.append(self.peek(y, 0, y + 1, self.w))
+                self._history.append(self._peek(y, 0, y + 1, self.w))
                 self._history_new = min(self._history_new + 1, len(self._history))
         # Wrapped text only colors its own cells
-        self.scroll_area_up(y0, y1, n, constants.DEFAULTSGR if wrapping else None)
+        self._scroll_area_up(y0, y1, n, constants.DEFAULTSGR if wrapping else None)
 
-    def scroll_area_down(self, y0, y1, n = 1):
+    def _scroll_area_down(self, y0, y1, n = 1):
         n = min(y1-y0, n)
-        self.poke(y0 + n, 0, *self.peek(y0, 0, y1-n, self.w))
-        self.clear(y0, 0, y0 + n, self.w)
+        self._poke(y0 + n, 0, *self._peek(y0, 0, y1-n, self.w))
+        self._clear(y0, 0, y0 + n, self.w)
         self._unmark_row(y0 - 1)
         self._unmark_row(y1 - 1)
-        self._scroll_area_down += n
+        self._scrolled_down += n
 
-    def scroll_area_set(self, y0, y1):
+    def _scroll_area_set(self, y0, y1):
         y0 = max(0, min(self.h-1, y0))
         y1 = max(1, min(self.h, y1))
         if y1 > y0:
             self.scroll_area_y0 = y0
             self.scroll_area_y1 = y1
 
-    def scroll_line_right(self, y, x, n = 1):
+    def _scroll_line_right(self, y, x, n = 1):
         if x < self.w:
             n = min(self.w-self.cx, n)
-            self.poke(y, x + n, *self.peek(y, x, y + 1, self.w - n))
-            self.clear(y, x, y + 1, x + n)
+            self._poke(y, x + n, *self._peek(y, x, y + 1, self.w - n))
+            self._clear(y, x, y + 1, x + n)
 
-    def scroll_line_left(self, y, x, n = 1):
+    def _scroll_line_left(self, y, x, n = 1):
         if x < self.w:
             n = min(self.w - self.cx, n)
-            self.poke(y, x, *self.peek(y, x + n, y + 1, self.w))
-            self.clear(y, self.w - n, y + 1, self.w)
+            self._poke(y, x, *self._peek(y, x + n, y + 1, self.w))
+            self._clear(y, self.w - n, y + 1, self.w)
 
     # Cursor functions
-    def cursor_up(self, n = 1):
+    def _cursor_up(self, n = 1):
         # The top margin only stops a cursor that starts at or below it
         top = self.scroll_area_y0 if self.cy >= self.scroll_area_y0 else 0
         self.cy = max(top, self.cy - n)
 
-    def cursor_down(self, n = 1):
+    def _cursor_down(self, n = 1):
         # The bottom margin only stops a cursor that starts at or above it
         bottom = self.scroll_area_y1 if self.cy < self.scroll_area_y1 else self.h
         self.cy = min(bottom - 1, self.cy + n)
 
-    def cursor_left(self, n = 1):
+    def _cursor_left(self, n = 1):
         self.cx = max(0, self.cx - n)
 
-    def cursor_right(self, n = 1):
+    def _cursor_right(self, n = 1):
         self.cx = min(self.w - 1, self.cx + n)
 
-    def cursor_set_x(self, x):
+    def _cursor_set_x(self, x):
         self.cx = max(0, min(self.w - 1, x))
 
-    def cursor_set_y(self, y):
+    def _cursor_set_y(self, y):
         self.cy = max(0, min(self.h - 1, y))
 
-    def cursor_set(self, y, x):
-        self.cursor_set_x(x)
-        self.cursor_set_y(y)
+    def _cursor_set(self, y, x):
+        self._cursor_set_x(x)
+        self._cursor_set_y(y)
 
-    def cursor_restore(self, y, x):
+    def _cursor_restore(self, y, x):
         # The screen may have been resized since the position was saved. A column equal
         # to the width is valid: the next character wraps.
         self.cx = x if x <= self.w else self.w - 1
-        self.cursor_set_y(y)
+        self._cursor_set_y(y)
 
     # Dumb terminal
-    def ctrl_BS(self):
+    def _ctrl_BS(self):
         if self.cx > 0:
-            self.cursor_left()
+            self._cursor_left()
         else:
             # Wrap back to the end of the previous line
-            self.cursor_up()
-            self.cursor_set_x(self.w - 1)
+            self._cursor_up()
+            self._cursor_set_x(self.w - 1)
 
-    def ctrl_HT(self, n = 1):
+    def _ctrl_HT(self, n = 1):
         # Move n tab stops forward, or backward if n is negative
         if n < 0:
             stops = [x for x in self.tab_stops if x < self.cx]
-            self.cursor_set_x(stops[n] if -n <= len(stops) else 0)
+            self._cursor_set_x(stops[n] if -n <= len(stops) else 0)
             return
         if self.cx >= self.w:
             return
         stops = [x for x in self.tab_stops if x > self.cx]
-        self.cursor_set_x(stops[n - 1] if n <= len(stops) else self.w - 1)
+        self._cursor_set_x(stops[n - 1] if n <= len(stops) else self.w - 1)
 
-    def ctrl_LF(self):
+    def _ctrl_LF(self):
         if self.vt100_mode_lfnewline:
-            self.ctrl_CR()
+            self._ctrl_CR()
         if self.cy == self.scroll_area_y1 - 1:
-            self.scroll_up()
+            self._scroll_up()
         else:
-            self.cursor_down()
+            self._cursor_down()
 
-    def ctrl_CR(self):
-        self.cursor_set_x(0)
+    def _ctrl_CR(self):
+        self._cursor_set_x(0)
 
-    def dumb_write(self, char):
+    def _dumb_write(self, char):
         if char < 32:
             if char == 8:
-                self.ctrl_BS()
+                self._ctrl_BS()
             elif char == 9:
-                self.ctrl_HT()
+                self._ctrl_HT()
             elif char >= 10 and char <= 12:
-                self.ctrl_LF()
+                self._ctrl_LF()
             elif char == 13:
-                self.ctrl_CR()
+                self._ctrl_CR()
             return True
         return False
 
@@ -788,13 +788,13 @@ class Terminal(object):
         # On the last row below a region, the text continues on the same row
         if scrolls or self.cy < self.h - 1:
             self.screen[self.ATTRIBUTES][self.w * self.cy + self.cx - 1] |= constants.WRAPPED
-        self.ctrl_CR()
+        self._ctrl_CR()
         if scrolls:
-            self.scroll_up(wrapping=True)
+            self._scroll_up(wrapping=True)
         else:
-            self.cursor_down()
+            self._cursor_down()
 
-    def dumb_echo(self, char):
+    def _dumb_echo(self, char):
         width = 2 if self._is_wide(char) else 1
         # Check right bound
         if self.cx + width > self.w:
@@ -805,37 +805,37 @@ class Terminal(object):
                 # Overwrite the last cells
                 self.cx = self.w - width
         if self.vt100_mode_insert:
-            self.scroll_line_right(self.cy, self.cx, width)
+            self._scroll_line_right(self.cy, self.cx, width)
         if self.vt100_charset_is_single_shift:
             self.vt100_charset_is_single_shift = False
         elif self.vt100_charset_is_graphical and (char & 0xffe0) == 0x0060:
             # This only replaces narrow characters with narrow ones
             char = self.vt100_charset_graph[char - 0x60]
         cells = [char, self.WIDE_TAIL] if width == 2 else [char]
-        self.poke(self.cy, self.cx,
+        self._poke(self.cy, self.cx,
             array.array('i', cells),
             array.array('q', [ self.attr ] * width))
         # After the last column, cx equals the width: the next character wraps
         self.cx += width
 
     # VT100 CTRL, ESC, CSI handlers
-    def vt100_charset_update(self):
+    def _vt100_charset_update(self):
         self.vt100_charset_is_graphical = (
             self.vt100_charset_g[self.vt100_charset_g_sel] == 2)
 
-    def vt100_charset_set(self, g):
+    def _vt100_charset_set(self, g):
         # Invoke active character set
         self.vt100_charset_g_sel = g
-        self.vt100_charset_update()
+        self._vt100_charset_update()
 
-    def vt100_charset_select(self, g, charset):
+    def _vt100_charset_select(self, g, charset):
         # Select charset
         self.vt100_charset_g[g] = charset
-        self.vt100_charset_update()
+        self._vt100_charset_update()
 
-    def vt100_setmode(self, p, state):
+    def _vt100_setmode(self, p, state):
         # Set VT100 mode
-        p = self.vt100_parse_params(p, [], False)
+        p = self._vt100_parse_params(p, [], False)
         for m in p:
             if m == '4':
                 # Insertion replacement mode
@@ -853,7 +853,7 @@ class Terminal(object):
                         self.w = 132
                     else:
                         self.w = 80
-                    self.reset_screen()
+                    self._reset_screen()
             elif m == '?5':
                 # Screen mode
                 self.vt100_mode_inverse = state
@@ -861,9 +861,9 @@ class Terminal(object):
                 # Region origin mode
                 self.vt100_mode_origin = state
                 if state:
-                    self.cursor_set(self.scroll_area_y0, 0)
+                    self._cursor_set(self.scroll_area_y0, 0)
                 else:
-                    self.cursor_set(0, 0)
+                    self._cursor_set(0, 0)
             elif m == '?7':
                 # Autowrap mode
                 self.vt100_mode_autowrap = state
@@ -919,21 +919,21 @@ class Terminal(object):
         """Save the cursor like DECSC, and show a blank alternate screen."""
         if self.vt100_mode_alt_screen:
             return
-        self.esc_DECSC()
+        self._esc_DECSC()
         self._switch_screen(True)
-        self.clear(0, 0, self.h, self.w, constants.DEFAULTSGR)
+        self._clear(0, 0, self.h, self.w, constants.DEFAULTSGR)
 
     def _leave_alternate_screen(self) -> None:
         """Clear the alternate screen, show the main screen, and restore the cursor."""
         if not self.vt100_mode_alt_screen:
             return
         # Mode ?47 does not clear the screen, so it would show the old text again
-        self.clear(0, 0, self.h, self.w, constants.DEFAULTSGR)
+        self._clear(0, 0, self.h, self.w, constants.DEFAULTSGR)
         self._switch_screen(False)
         # Without a position from a program, this resets the colors and modes
-        self.esc_DECRC()
+        self._esc_DECRC()
         if not self.vt100_saved['by_program']:
-            self.cursor_restore(*self._main_cursor)
+            self._cursor_restore(*self._main_cursor)
 
     def _set_mouse_tracking(self, mode: int) -> None:
         if mode != self.vt100_mode_mouse:
@@ -956,54 +956,54 @@ class Terminal(object):
             logger.debug("Alternate scroll is now %s", "on" if state else "off")
         self.vt100_mode_alternate_scroll = state
 
-    def ctrl_SO(self):
+    def _ctrl_SO(self):
         # Shift out
-        self.vt100_charset_set(1)
+        self._vt100_charset_set(1)
 
-    def ctrl_SI(self):
+    def _ctrl_SI(self):
         # Shift in
-        self.vt100_charset_set(0)
+        self._vt100_charset_set(0)
 
-    def esc_CSI(self):
+    def _esc_CSI(self):
         # CSI start sequence
-        self.vt100_parse_reset('csi')
+        self._vt100_parse_reset('csi')
 
-    def esc_DECALN(self):
+    def _esc_DECALN(self):
         # Screen alignment display
-        self.fill(0, 0, self.h, self.w, 0x45, constants.DEFAULTSGR)
+        self._fill(0, 0, self.h, self.w, 0x45, constants.DEFAULTSGR)
         self._unmark_row(-1)
 
-    def esc_G0_0(self):
-        self.vt100_charset_select(0, 0)
+    def _esc_G0_0(self):
+        self._vt100_charset_select(0, 0)
 
-    def esc_G0_1(self):
-        self.vt100_charset_select(0, 1)
+    def _esc_G0_1(self):
+        self._vt100_charset_select(0, 1)
 
-    def esc_G0_2(self):
-        self.vt100_charset_select(0, 2)
+    def _esc_G0_2(self):
+        self._vt100_charset_select(0, 2)
 
-    def esc_G0_3(self):
-        self.vt100_charset_select(0, 3)
+    def _esc_G0_3(self):
+        self._vt100_charset_select(0, 3)
 
-    def esc_G0_4(self):
-        self.vt100_charset_select(0, 4)
+    def _esc_G0_4(self):
+        self._vt100_charset_select(0, 4)
 
-    def esc_G1_0(self):
-        self.vt100_charset_select(1, 0)
+    def _esc_G1_0(self):
+        self._vt100_charset_select(1, 0)
 
-    def esc_G1_1(self):
-        self.vt100_charset_select(1, 1)
+    def _esc_G1_1(self):
+        self._vt100_charset_select(1, 1)
 
-    def esc_G1_2(self):
-        self.vt100_charset_select(1, 2)
+    def _esc_G1_2(self):
+        self._vt100_charset_select(1, 2)
 
-    def esc_G1_3(self):
-        self.vt100_charset_select(1, 3)
+    def _esc_G1_3(self):
+        self._vt100_charset_select(1, 3)
 
-    def esc_G1_4(self):
-        self.vt100_charset_select(1, 4)
+    def _esc_G1_4(self):
+        self._vt100_charset_select(1, 4)
 
-    def esc_DECSC(self):
+    def _esc_DECSC(self):
         # Store cursor
         self.vt100_saved = {}
         self.vt100_saved['cx'] = self.cx
@@ -1015,185 +1015,185 @@ class Terminal(object):
         self.vt100_saved['mode_origin'] = self.vt100_mode_origin
         self.vt100_saved['by_program'] = True
 
-    def esc_DECRC(self):
+    def _esc_DECRC(self):
         # Retore cursor
-        self.cursor_restore(self.vt100_saved['cy'], self.vt100_saved['cx'])
+        self._cursor_restore(self.vt100_saved['cy'], self.vt100_saved['cx'])
         self.attr = self.vt100_saved['attr']
         self.vt100_charset_g_sel = self.vt100_saved['charset_g_sel']
         self.vt100_charset_g = self.vt100_saved['charset_g'][:]
-        self.vt100_charset_update()
+        self._vt100_charset_update()
         self.vt100_mode_autowrap = self.vt100_saved['mode_autowrap']
         self.vt100_mode_origin = self.vt100_saved['mode_origin']
 
-    def esc_DECKPAM(self):
+    def _esc_DECKPAM(self):
         # Application keypad mode
         pass
 
-    def esc_DECKPNM(self):
+    def _esc_DECKPNM(self):
         # Numeric keypad mode
         pass
 
-    def esc_IND(self):
+    def _esc_IND(self):
         # Index
-        self.ctrl_LF()
+        self._ctrl_LF()
 
-    def esc_NEL(self):
+    def _esc_NEL(self):
         # Next line
-        self.ctrl_CR()
-        self.ctrl_LF()
+        self._ctrl_CR()
+        self._ctrl_LF()
 
-    def esc_HTS(self):
+    def _esc_HTS(self):
         # Character tabulation set
-        self.csi_CTC('0')
+        self._csi_CTC('0')
 
-    def esc_RI(self):
+    def _esc_RI(self):
         # Reverse line feed
         if self.cy == self.scroll_area_y0:
-            self.scroll_area_down(self.scroll_area_y0, self.scroll_area_y1)
+            self._scroll_area_down(self.scroll_area_y0, self.scroll_area_y1)
         else:
-            self.cursor_up()
+            self._cursor_up()
 
-    def esc_SS2(self):
+    def _esc_SS2(self):
         # Single-shift two
         self.vt100_charset_is_single_shift = True
 
-    def esc_SS3(self):
+    def _esc_SS3(self):
         # Single-shift three
         self.vt100_charset_is_single_shift = True
 
-    def esc_DCS(self):
+    def _esc_DCS(self):
         # Device control string
-        self.vt100_parse_reset('str')
+        self._vt100_parse_reset('str')
 
-    def esc_SOS(self):
+    def _esc_SOS(self):
         # Start of string
-        self.vt100_parse_reset('str')
+        self._vt100_parse_reset('str')
 
-    def esc_DECID(self):
+    def _esc_DECID(self):
         # Identify terminal
-        self.csi_DA('0')
+        self._csi_DA('0')
 
-    def esc_ST(self):
+    def _esc_ST(self):
         # String terminator
         pass
 
-    def esc_OSC(self):
+    def _esc_OSC(self):
         # Operating system command
-        self.vt100_parse_reset('str')
+        self._vt100_parse_reset('str')
 
-    def esc_PM(self):
+    def _esc_PM(self):
         # Privacy message
-        self.vt100_parse_reset('str')
+        self._vt100_parse_reset('str')
 
-    def esc_APC(self):
+    def _esc_APC(self):
         # Application program command
-        self.vt100_parse_reset('str')
+        self._vt100_parse_reset('str')
 
-    def csi_ICH(self, p):
+    def _csi_ICH(self, p):
         # Insert character
-        p = self.vt100_parse_params(p, [1])
-        self.scroll_line_right(self.cy, self.cx, p[0])
+        p = self._vt100_parse_params(p, [1])
+        self._scroll_line_right(self.cy, self.cx, p[0])
 
-    def csi_CUU(self, p):
+    def _csi_CUU(self, p):
         # Cursor up
-        p = self.vt100_parse_params(p, [1])
-        self.cursor_up(max(1, p[0]))
+        p = self._vt100_parse_params(p, [1])
+        self._cursor_up(max(1, p[0]))
 
-    def csi_CUD(self, p):
+    def _csi_CUD(self, p):
         # Cursor down
-        p = self.vt100_parse_params(p, [1])
-        self.cursor_down(max(1, p[0]))
+        p = self._vt100_parse_params(p, [1])
+        self._cursor_down(max(1, p[0]))
 
-    def csi_CUF(self, p):
+    def _csi_CUF(self, p):
         # Cursor right
-        p = self.vt100_parse_params(p, [1])
-        self.cursor_right(max(1, p[0]))
+        p = self._vt100_parse_params(p, [1])
+        self._cursor_right(max(1, p[0]))
 
-    def csi_CUB(self, p):
+    def _csi_CUB(self, p):
         # Cursor left
-        p = self.vt100_parse_params(p, [1])
-        self.cursor_left(max(1, p[0]))
+        p = self._vt100_parse_params(p, [1])
+        self._cursor_left(max(1, p[0]))
 
-    def csi_CNL(self, p):
+    def _csi_CNL(self, p):
         # Cursor next line
-        self.csi_CUD(p)
-        self.ctrl_CR()
+        self._csi_CUD(p)
+        self._ctrl_CR()
 
-    def csi_CPL(self, p):
+    def _csi_CPL(self, p):
         # Cursor preceding line
-        self.csi_CUU(p)
-        self.ctrl_CR()
+        self._csi_CUU(p)
+        self._ctrl_CR()
 
-    def csi_CHA(self, p):
+    def _csi_CHA(self, p):
         # Cursor character absolute
-        p = self.vt100_parse_params(p, [1])
-        self.cursor_set_x(p[0] - 1)
+        p = self._vt100_parse_params(p, [1])
+        self._cursor_set_x(p[0] - 1)
 
-    def csi_CUP(self, p):
+    def _csi_CUP(self, p):
         # Set cursor position
-        p = self.vt100_parse_params(p, [1, 1])
+        p = self._vt100_parse_params(p, [1, 1])
         if self.vt100_mode_origin:
-            self.cursor_set(self.scroll_area_y0 + p[0] - 1, p[1] - 1)
+            self._cursor_set(self.scroll_area_y0 + p[0] - 1, p[1] - 1)
         else:
-            self.cursor_set(p[0] - 1, p[1] - 1)
+            self._cursor_set(p[0] - 1, p[1] - 1)
 
-    def csi_CHT(self, p):
+    def _csi_CHT(self, p):
         # Cursor forward tabulation
-        p = self.vt100_parse_params(p, [1])
-        self.ctrl_HT(max(1, p[0]))
+        p = self._vt100_parse_params(p, [1])
+        self._ctrl_HT(max(1, p[0]))
 
-    def csi_ED(self, p):
+    def _csi_ED(self, p):
         # Erase in display
-        p = self.vt100_parse_params(p, ['0'], False)
+        p = self._vt100_parse_params(p, ['0'], False)
         if p[0] == '0':
-            self.erase(self.cy, self.cx, self.h, self.w)
+            self._erase(self.cy, self.cx, self.h, self.w)
         elif p[0] == '1':
-            self.erase(0, 0, self.cy + 1, min(self.cx + 1, self.w))
+            self._erase(0, 0, self.cy + 1, min(self.cx + 1, self.w))
         elif p[0] == '2':
-            self.erase(0, 0, self.h, self.w)
+            self._erase(0, 0, self.h, self.w)
 
-    def csi_EL(self, p):
+    def _csi_EL(self, p):
         # Erase in line
-        p = self.vt100_parse_params(p, ['0'], False)
+        p = self._vt100_parse_params(p, ['0'], False)
         if p[0] == '0':
-            self.erase(self.cy, self.cx, self.cy + 1, self.w)
+            self._erase(self.cy, self.cx, self.cy + 1, self.w)
         elif p[0] == '1':
-            self.erase(self.cy, 0, self.cy + 1, min(self.cx + 1, self.w))
+            self._erase(self.cy, 0, self.cy + 1, min(self.cx + 1, self.w))
         elif p[0] == '2':
-            self.erase(self.cy, 0, self.cy + 1, self.w)
+            self._erase(self.cy, 0, self.cy + 1, self.w)
 
-    def csi_IL(self, p):
+    def _csi_IL(self, p):
         # Insert line
-        p = self.vt100_parse_params(p, [1])
+        p = self._vt100_parse_params(p, [1])
         if (self.cy >= self.scroll_area_y0 and self.cy < self.scroll_area_y1):
-            self.scroll_area_down(self.cy, self.scroll_area_y1, max(1, p[0]))
+            self._scroll_area_down(self.cy, self.scroll_area_y1, max(1, p[0]))
 
-    def csi_DL(self, p):
+    def _csi_DL(self, p):
         # Delete line
-        p = self.vt100_parse_params(p, [1])
+        p = self._vt100_parse_params(p, [1])
         if (self.cy >= self.scroll_area_y0 and self.cy < self.scroll_area_y1):
             self._unmark_row(self.cy - 1)
             self._unmark_row(self.scroll_area_y1 - 1)
-            self.scroll_area_up(self.cy, self.scroll_area_y1, max(1, p[0]))
+            self._scroll_area_up(self.cy, self.scroll_area_y1, max(1, p[0]))
 
-    def csi_DCH(self, p):
+    def _csi_DCH(self, p):
         # Delete characters
-        p = self.vt100_parse_params(p, [1])
-        self.scroll_line_left(self.cy, self.cx, max(1, p[0]))
+        p = self._vt100_parse_params(p, [1])
+        self._scroll_line_left(self.cy, self.cx, max(1, p[0]))
 
-    def csi_SU(self, p):
+    def _csi_SU(self, p):
         # Scroll up
-        p = self.vt100_parse_params(p, [1])
-        self.scroll_up(max(1, p[0]))
+        p = self._vt100_parse_params(p, [1])
+        self._scroll_up(max(1, p[0]))
 
-    def csi_SD(self, p):
+    def _csi_SD(self, p):
         # Scroll down
-        p = self.vt100_parse_params(p, [1])
-        self.scroll_area_down(self.scroll_area_y0, self.scroll_area_y1, max(1, p[0]))
+        p = self._vt100_parse_params(p, [1])
+        self._scroll_area_down(self.scroll_area_y0, self.scroll_area_y1, max(1, p[0]))
 
-    def csi_CTC(self, p):
+    def _csi_CTC(self, p):
         # Cursor tabulation control
-        p = self.vt100_parse_params(p, ['0'], False)
+        p = self._vt100_parse_params(p, ['0'], False)
         # After a full line, cx is one past the last column
         cx = min(self.cx, self.w - 1)
         for m in p:
@@ -1207,74 +1207,74 @@ class Terminal(object):
             elif m == '5':
                 self.tab_stops = [0]
 
-    def csi_ECH(self, p):
+    def _csi_ECH(self, p):
         # Erase character
-        p = self.vt100_parse_params(p, [1])
+        p = self._vt100_parse_params(p, [1])
         n = min(self.w - self.cx, max(1, p[0]))
-        self.erase(self.cy, self.cx, self.cy + 1, self.cx + n)
+        self._erase(self.cy, self.cx, self.cy + 1, self.cx + n)
 
-    def csi_CBT(self, p):
+    def _csi_CBT(self, p):
         # Cursor backward tabulation
-        p = self.vt100_parse_params(p, [1])
-        self.ctrl_HT(-max(1, p[0]))
+        p = self._vt100_parse_params(p, [1])
+        self._ctrl_HT(-max(1, p[0]))
 
-    def csi_HPA(self, p):
+    def _csi_HPA(self, p):
         # Character position absolute
-        p = self.vt100_parse_params(p, [1])
-        self.cursor_set_x(p[0] - 1)
+        p = self._vt100_parse_params(p, [1])
+        self._cursor_set_x(p[0] - 1)
 
 
-    def csi_HPR(self, p):
+    def _csi_HPR(self, p):
         # Character position forward
-        self.csi_CUF(p)
+        self._csi_CUF(p)
 
-    def csi_REP(self, p):
+    def _csi_REP(self, p):
         # Repeat
-        p = self.vt100_parse_params(p, [1])
+        p = self._vt100_parse_params(p, [1])
         if self.vt100_lastchar < 32:
             return
         n = min(2000, max(1, p[0]))
         while n:
-            self.dumb_echo(self.vt100_lastchar)
+            self._dumb_echo(self.vt100_lastchar)
             n -= 1
         self.vt100_lastchar = 0
 
-    def csi_DA(self, p):
+    def _csi_DA(self, p):
         # Device attributes
-        p = self.vt100_parse_params(p, ['0'], False)
+        p = self._vt100_parse_params(p, ['0'], False)
         if p[0] == '0':
             self.vt100_out += "\x1b[?1;2c"
         elif p[0] == '>0' or p[0] == '>':
             self.vt100_out += "\x1b[>0;184;0c"
 
-    def csi_VPA(self, p):
+    def _csi_VPA(self, p):
         # Line position absolute
-        p = self.vt100_parse_params(p, [1])
-        self.cursor_set_y(p[0] - 1)
+        p = self._vt100_parse_params(p, [1])
+        self._cursor_set_y(p[0] - 1)
 
-    def csi_VPR(self, p):
+    def _csi_VPR(self, p):
         # Line position forward
-        self.csi_CUD(p)
+        self._csi_CUD(p)
 
-    def csi_HVP(self, p):
+    def _csi_HVP(self, p):
         # Character and line position
-        self.csi_CUP(p)
+        self._csi_CUP(p)
 
-    def csi_TBC(self, p):
+    def _csi_TBC(self, p):
         # Tabulation clear
-        p = self.vt100_parse_params(p, ['0'], False)
+        p = self._vt100_parse_params(p, ['0'], False)
         if p[0] == '0':
-            self.csi_CTC('2')
+            self._csi_CTC('2')
         elif p[0] == '3':
-            self.csi_CTC('5')
+            self._csi_CTC('5')
 
-    def csi_SM(self, p):
+    def _csi_SM(self, p):
         # Set mode
-        self.vt100_setmode(p, True)
+        self._vt100_setmode(p, True)
 
-    def csi_RM(self, p):
+    def _csi_RM(self, p):
         # Reset mode
-        self.vt100_setmode(p, False)
+        self._vt100_setmode(p, False)
 
     def _set_foreground(self, color, flag=0):
         self.attr = self.attr & ~constants.FOREGROUND | color << constants.FG_SHIFT | flag
@@ -1314,9 +1314,9 @@ class Terminal(object):
         """Convert numbers. An empty one means 0, and anything else stays a string."""
         return [int(m) if m.isdigit() else m or 0 for m in p]
 
-    def csi_SGR(self, p):
+    def _csi_SGR(self, p):
         # Select graphic rendition
-        p = self.vt100_parse_params(p, [], False)
+        p = self._vt100_parse_params(p, [], False)
         if not p:
             self.attr = constants.DEFAULTSGR
         p = self._sgr_numbers(p)
@@ -1374,9 +1374,9 @@ class Terminal(object):
                 # Bright background, the same as 48;5;8 to 48;5;15
                 self._set_background(m - 100 + 8)
 
-    def csi_DSR(self, p):
+    def _csi_DSR(self, p):
         # Device status report
-        p = self.vt100_parse_params(p, ['0'], False)
+        p = self._vt100_parse_params(p, ['0'], False)
         # After a full line, cx is one past the last column
         x = min(self.cx + 1, self.w)
         y = self.cy + 1
@@ -1395,41 +1395,41 @@ class Terminal(object):
         elif p[0] == '?53':
             self.vt100_out += '\x1b[?53n'
 
-    def csi_DECSTBM(self, p):
+    def _csi_DECSTBM(self, p):
         # Set top and bottom margins
-        p = self.vt100_parse_params(p, [1, self.h])
-        self.scroll_area_set(p[0] - 1, p[1])
+        p = self._vt100_parse_params(p, [1, self.h])
+        self._scroll_area_set(p[0] - 1, p[1])
         if self.vt100_mode_origin:
-            self.cursor_set(self.scroll_area_y0, 0)
+            self._cursor_set(self.scroll_area_y0, 0)
         else:
-            self.cursor_set(0, 0)
+            self._cursor_set(0, 0)
 
-    def csi_SCP(self, p):
+    def _csi_SCP(self, p):
         # Save cursor position
         self.vt100_saved_cx = self.cx
         self.vt100_saved_cy = self.cy
         self._scp_alt_screen = self.vt100_mode_alt_screen
 
-    def csi_RCP(self, p):
+    def _csi_RCP(self, p):
         # Restore cursor position
         if p:
             return
-        self.cursor_restore(self.vt100_saved_cy, self.vt100_saved_cx)
+        self._cursor_restore(self.vt100_saved_cy, self.vt100_saved_cx)
 
-    def csi_DECREQTPARM(self, p):
+    def _csi_DECREQTPARM(self, p):
         # Request terminal parameters
-        p = self.vt100_parse_params(p, ['0'], False)
+        p = self._vt100_parse_params(p, ['0'], False)
         if p[0] in ('', '0'):
             self.vt100_out += "\x1b[2;1;1;112;112;1;0x"
         elif p[0] == '1':
             self.vt100_out += "\x1b[3;1;1;112;112;1;0x"
 
-    def csi_DECSTR(self, p):
+    def _csi_DECSTR(self, p):
         # Soft terminal reset
-        self.reset_soft()
+        self._reset_soft()
 
     # VT100 Parser
-    def vt100_parse_params(self, p, d, to_int = True):
+    def _vt100_parse_params(self, p, d, to_int = True):
         # Process parameters (params p with defaults d)
         # Add prefix to all parameters
         prefix = ''
@@ -1460,13 +1460,13 @@ class Terminal(object):
             o.append(value)
         return o
 
-    def vt100_parse_reset(self, vt100_parse_state = ""):
+    def _vt100_parse_reset(self, vt100_parse_state = ""):
         self.vt100_parse_state = vt100_parse_state
         self.vt100_parse_len = 0
         self.vt100_parse_func = ""
         self.vt100_parse_param = ""
 
-    def vt100_parse_process(self):
+    def _vt100_parse_process(self):
         if self.vt100_parse_state == 'esc':
             # ESC mode
             f = self.vt100_parse_func
@@ -1475,7 +1475,7 @@ class Terminal(object):
             except KeyError:
                 pass
             if self.vt100_parse_state == 'esc':
-                self.vt100_parse_reset()
+                self._vt100_parse_reset()
         else:
             # CSI mode
             f = self.vt100_parse_func
@@ -1488,32 +1488,32 @@ class Terminal(object):
                 except KeyError:
                     pass
             if self.vt100_parse_state == 'csi':
-                self.vt100_parse_reset()
+                self._vt100_parse_reset()
 
-    def vt100_write(self, char):
+    def _vt100_write(self, char):
         if char < 32:
             if char == 27:
-                self.vt100_parse_reset('esc')
+                self._vt100_parse_reset('esc')
                 return True
             elif char == 14:
-                self.ctrl_SO()
+                self._ctrl_SO()
             elif char == 15:
-                self.ctrl_SI()
+                self._ctrl_SI()
         elif (char & 0xffe0) == 0x0080:
-            self.vt100_parse_reset('esc')
+            self._vt100_parse_reset('esc')
             self.vt100_parse_func = chr(char - 0x40)
-            self.vt100_parse_process()
+            self._vt100_parse_process()
             return True
 
         if self.vt100_parse_state:
             if self.vt100_parse_state == 'str':
                 if char >= 32:
                     return True
-                self.vt100_parse_reset()
+                self._vt100_parse_reset()
             else:
                 if char < 32:
                     if char == 24 or char == 26:
-                        self.vt100_parse_reset()
+                        self._vt100_parse_reset()
                         return True
                 else:
                     self.vt100_parse_len += 1
@@ -1523,7 +1523,7 @@ class Terminal(object):
                             logger.debug("Ignored a sequence over %d characters",
                                          self.MAX_SEQUENCE_LENGTH)
                         if char >= (0x40 if self.vt100_parse_state == 'csi' else 0x30):
-                            self.vt100_parse_reset()
+                            self._vt100_parse_reset()
                         return True
                     else:
                         char_msb = char & 0xf0
@@ -1536,7 +1536,7 @@ class Terminal(object):
                         else:
                             # Function byte
                             self.vt100_parse_func += chr(char)
-                            self.vt100_parse_process()
+                            self._vt100_parse_process()
                         return True
         self.vt100_lastchar = char
         return False
@@ -1560,7 +1560,7 @@ class Terminal(object):
                 self._resize_screens(w, h)
             else:
                 self.w, self.h = w, h
-                self.reset_screen()
+                self._reset_screen()
             logger.debug("Resized the terminal from %dx%d to %dx%d, %d lines are in the scrollback",
                          *old_size, w, h, len(self._history))
         return True
@@ -1568,17 +1568,17 @@ class Terminal(object):
     def read(self) -> bytes:
         d = self.vt100_out
         self.vt100_out = ""
-        return self.utf8_encode(d)
+        return self._utf8_encode(d)
 
     def write(self, d: bytes) -> bool:
-        text = self.utf8_decode(d)
+        text = self._utf8_decode(d)
         for c in text:
             char = ord(c)
-            if self.vt100_write(char):
+            if self._vt100_write(char):
                 continue
-            if self.dumb_write(char):
+            if self._dumb_write(char):
                 continue
-            self.dumb_echo(char)
+            self._dumb_echo(char)
         return True
 
     def pipe(self, d: str) -> bytes:
@@ -1605,7 +1605,7 @@ class Terminal(object):
                 o += c
                 if self.vt100_mode_lfnewline and char == 13:
                     o += chr(10)
-        return self.utf8_encode(o)
+        return self._utf8_encode(o)
 
     def special_key(self, code: str, modifiers: int = 0) -> bytes:
         """Return the bytes of a special key that is pressed with modifiers.
@@ -1622,12 +1622,12 @@ class Terminal(object):
             logger.debug("Ignored an unknown special key")
             return b''
         if not modifiers or code == 'Z':
-            return self.utf8_encode(keys[code])
+            return self._utf8_encode(keys[code])
         # The sequence is ESC [ or ESC O, sometimes a number, and a final character. With
         # modifiers, it always starts with ESC [, also for application cursor keys.
         sequence = self.vt100_keyfilter_ansikeys[code]
         number = sequence[2:-1] or '1'
-        return self.utf8_encode(f'\x1b[{number};{1 + modifiers}{sequence[-1]}')
+        return self._utf8_encode(f'\x1b[{number};{1 + modifiers}{sequence[-1]}')
 
     def mouse_report(self, action: str, button: int, col: int, row: int,
                      modifiers: int = 0, pixel: Optional[tuple[int, int]] = None) -> bytes:
@@ -1670,7 +1670,7 @@ class Terminal(object):
             return b''
         values = [32 + code, 32 + min(x, limit), 32 + min(y, limit)]
         if utf8:
-            return b'\x1b[M' + self.utf8_encode(''.join(map(chr, values)))
+            return b'\x1b[M' + self._utf8_encode(''.join(map(chr, values)))
         return b'\x1b[M' + bytes(values)
 
     def _wants_mouse_move(self, button: int) -> bool:
@@ -1688,7 +1688,7 @@ class Terminal(object):
         # Not pipe(), because it may still wait for the rest of a special key code
         keys = (self.vt100_keyfilter_appkeys if self.vt100_mode_cursorkey
                 else self.vt100_keyfilter_ansikeys)
-        return self.utf8_encode(keys['A' if lines < 0 else 'B'] * abs(lines))
+        return self._utf8_encode(keys['A' if lines < 0 else 'B'] * abs(lines))
 
     def paste(self, text: str) -> bytes:
         """Return the bytes that send pasted text to the program.
@@ -1702,7 +1702,7 @@ class Terminal(object):
         if removed:
             logger.debug("Removed %d characters from the pasted text", removed)
         # Only now, because removing a character can create a new "\r\n"
-        data = self.utf8_encode(text.replace('\r\n', '\n'))
+        data = self._utf8_encode(text.replace('\r\n', '\n'))
         if data and self.vt100_mode_bracketed_paste:
             return b'\x1b[200~' + data + b'\x1b[201~'
         return data
@@ -1750,9 +1750,9 @@ class Terminal(object):
 
     def dump(self) -> tuple[tuple[int, int, int, int], list[Line]]:
         cx, cy = min(self.cx, self.w - 1), self.cy
-        screen = [self._dump_line(*self.peek(y, 0, y + 1, self.w)) for y in range(self.h)]
+        screen = [self._dump_line(*self._peek(y, 0, y + 1, self.w)) for y in range(self.h)]
 
         # Scroll values
-        su, sd = self._scroll_area_up, self._scroll_area_down
-        self._scroll_area_up = self._scroll_area_down = 0
+        su, sd = self._scrolled_up, self._scrolled_down
+        self._scrolled_up = self._scrolled_down = 0
         return (cx, cy, su, sd), screen
