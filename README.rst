@@ -8,6 +8,11 @@ terminal engine, a widget that displays it, and session classes that connect it 
 on your computer or on an SSH host. It is based on
 `pmxterm <https://github.com/diegomvh/pmxterm>`_.
 
+.. PyPI shows only images with a full address
+
+.. image:: https://raw.githubusercontent.com/termim/aqterm/main/docs/images/demo-mc.png
+   :alt: The demo with Midnight Commander, which shows / on the left and /etc on the right
+
 Installation
 ------------
 

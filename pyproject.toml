@@ -4,7 +4,7 @@ build-backend = 'setuptools.build_meta'
 
 [project]
 name        = 'aqterm'
-version     =  "0.5.1"
+version     =  "1.0"
 description = 'AQTerm: PyQt/PySide based terminal emulator'
 readme      = 'README.rst'
 authors     = [{name = 'Mikhail Terekhov', email = 'termim@gmail.com'}]
