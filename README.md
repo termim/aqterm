@@ -10,6 +10,8 @@ on your computer or on an SSH host. It is based on
 <!-- PyPI shows only images with a full address -->
 ![The demo with Midnight Commander, which shows / on the left and /etc on the right](https://raw.githubusercontent.com/termim/aqterm/main/docs/images/demo-mc.png)
 
+![htop runs in the demo and shows processes as a list and as a tree](https://raw.githubusercontent.com/termim/aqterm/main/docs/images/demo-htop.gif)
+
 ## Installation
 
 aqterm needs Python 3.10 or later:
