@@ -19,7 +19,7 @@ def screen():
 
 def put(screen, text):
     for char in text:
-        screen._dumb_echo(ord(char))
+        screen._print(ord(char))
 
 
 def row_text(screen, y):
@@ -136,3 +136,22 @@ def test_hard_reset_keeps_the_scrollback_and_replies(screen):
     assert (screen.cy, screen.cx, screen.attr) == (0, 0, constants.DEFAULTSGR)
     assert history_text(screen) == ['first ']
     assert screen.vt100_out == '\x1b[0n'
+
+
+@pytest.mark.parametrize('table, func, sequence', [
+    ('vt100_csi', 'm', b'\x1b[1m'),
+    ('vt100_esc', '7', b'\x1b7'),
+])
+def test_errors_in_handlers_are_not_hidden(screen, table, func, sequence):
+    def fail(*args):
+        raise KeyError('error in the handler')
+
+    getattr(screen, table)[func] = fail
+    with pytest.raises(KeyError, match='error in the handler'):
+        screen._feed(sequence)
+
+
+@pytest.mark.parametrize('sequence', [b'\x1b[1y', b'\x1b[ q', b'\x1by', b'\x1b(y'])
+def test_unknown_sequences_are_ignored(screen, sequence):
+    screen._feed(sequence + b'ok')
+    assert row_text(screen, 0) == 'ok    '

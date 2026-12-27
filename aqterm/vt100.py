@@ -45,7 +45,223 @@ def text_width(text: str) -> int:
     return len(text) if text.isascii() else len(text) + sum(map(is_wide, text))
 
 
-class _Screen:
+class _Parser:
+    """Decodes the output of a program, and splits it into characters and sequences.
+
+    It knows how sequences are built, but not what they mean. Subclasses define the methods
+    that it calls for them: _print(), _execute(), _dispatch_esc(), and _dispatch_csi().
+    """
+
+    # Longer sequences are discarded
+    MAX_SEQUENCE_LENGTH = 256
+
+    # CSI sequences starting with one of these prefixes have a private meaning. Only
+    # the functions listed here support them.
+    CSI_PRIVATE_PREFIXES = ('<', '=', '?')
+    CSI_PRIVATE_FUNCTIONS = ('h', 'l', 'n', 'c')
+
+    def __init__(self) -> None:
+        # UTF-8 decoder. A reset must not touch it: the rest of the chunk is
+        # already decoded and may end inside a character.
+        self.utf8_units_count = 0
+        self.utf8_units_received = 0
+        self.utf8_char = 0
+        # The last character that was not part of a sequence
+        self.vt100_lastchar = 0
+        self._vt100_parse_reset()
+
+    # Methods for subclasses
+    def _print(self, char: int) -> None:
+        """Show a character."""
+        raise NotImplementedError
+
+    def _execute(self, char: int) -> None:
+        """Handle a control character. These are below 32. ESC never gets here."""
+        raise NotImplementedError
+
+    def _dispatch_esc(self, func: str) -> None:
+        """Handle an escape sequence, such as "7" or "(0". Ignore unknown ones.
+
+        Some start a longer sequence or a string, such as "[". Call _esc_CSI() for this one,
+        or the similar method for the others.
+        """
+        raise NotImplementedError
+
+    def _dispatch_csi(self, func: str, params: str) -> None:
+        """Handle a control sequence, such as "H" or "!p". Ignore unknown ones."""
+        raise NotImplementedError
+
+    # Input
+    def _feed(self, data: bytes) -> None:
+        """Process output of the program. It can end inside a character or a sequence."""
+        for c in self._utf8_decode(data):
+            char = ord(c)
+            if self._vt100_write(char):
+                continue
+            if char < 32:
+                self._execute(char)
+            else:
+                self._print(char)
+
+    def _utf8_decode(self, d):
+        o = ''
+        for char in d:
+            #char = ord(c)
+            if self.utf8_units_count:
+                if (char & 0xc0) == 0x80:
+                    self.utf8_char = (self.utf8_char << 6) | (char & 0x3f)
+                    self.utf8_units_received += 1
+                    if self.utf8_units_count == self.utf8_units_received:
+                        if self.utf8_char <= sys.maxunicode:
+                            o += chr(self.utf8_char)
+                        self.utf8_units_count = self.utf8_units_received = 0
+                    continue
+                # Interrupted sequence: report it, then process this byte normally
+                o += '?'
+                self.utf8_units_count = self.utf8_units_received = 0
+            if (char & 0x80) == 0x00:
+                o += chr(char)
+            elif (char & 0xe0) == 0xc0:
+                self.utf8_units_count = 1
+                self.utf8_char = char & 0x1f
+            elif (char & 0xf0) == 0xe0:
+                self.utf8_units_count = 2
+                self.utf8_char = char & 0x0f
+            elif (char & 0xf8) == 0xf0:
+                self.utf8_units_count = 3
+                self.utf8_char = char & 0x07
+            else:
+                o += '?'
+        return o
+
+    def _vt100_write(self, char):
+        if char < 32:
+            if char == 27:
+                self._vt100_parse_reset('esc')
+                return True
+        elif (char & 0xffe0) == 0x0080:
+            self._vt100_parse_reset('esc')
+            self.vt100_parse_func = chr(char - 0x40)
+            self._vt100_parse_process()
+            return True
+
+        if self.vt100_parse_state:
+            if self.vt100_parse_state == 'str':
+                if char >= 32:
+                    return True
+                self._vt100_parse_reset()
+            else:
+                if char < 32:
+                    if char == 24 or char == 26:
+                        self._vt100_parse_reset()
+                        return True
+                else:
+                    self.vt100_parse_len += 1
+                    if self.vt100_parse_len > self.MAX_SEQUENCE_LENGTH:
+                        # Discard the rest, through the final byte
+                        if self.vt100_parse_len == self.MAX_SEQUENCE_LENGTH + 1:
+                            logger.debug("Ignored a sequence over %d characters",
+                                         self.MAX_SEQUENCE_LENGTH)
+                        if char >= (0x40 if self.vt100_parse_state == 'csi' else 0x30):
+                            self._vt100_parse_reset()
+                        return True
+                    else:
+                        char_msb = char & 0xf0
+                        if char_msb == 0x20 or (char == 0x3e and self.vt100_parse_state == 'csi'):
+                            # Intermediate bytes (added to function)
+                            self.vt100_parse_func += chr(char)
+                        elif char_msb == 0x30 and self.vt100_parse_state == 'csi':
+                            # Parameter byte
+                            self.vt100_parse_param += chr(char)
+                        else:
+                            # Function byte
+                            self.vt100_parse_func += chr(char)
+                            self._vt100_parse_process()
+                        return True
+        self.vt100_lastchar = char
+        return False
+
+    def _vt100_parse_process(self):
+        if self.vt100_parse_state == 'esc':
+            # ESC mode
+            self._dispatch_esc(self.vt100_parse_func)
+            if self.vt100_parse_state == 'esc':
+                self._vt100_parse_reset()
+        else:
+            # CSI mode
+            f = self.vt100_parse_func
+            p = self.vt100_parse_param
+            if p.startswith(self.CSI_PRIVATE_PREFIXES) and f not in self.CSI_PRIVATE_FUNCTIONS:
+                logger.debug("Ignored private sequence: CSI %s", f)
+            else:
+                self._dispatch_csi(f, p)
+            if self.vt100_parse_state == 'csi':
+                self._vt100_parse_reset()
+
+    def _vt100_parse_reset(self, vt100_parse_state = ""):
+        self.vt100_parse_state = vt100_parse_state
+        self.vt100_parse_len = 0
+        self.vt100_parse_func = ""
+        self.vt100_parse_param = ""
+
+    def _vt100_parse_params(self, p, d, to_int = True):
+        # Process parameters (params p with defaults d)
+        # Add prefix to all parameters
+        prefix = ''
+        if len(p) > 0:
+            if p[0] >= '<' and p[0] <= '?':
+                prefix = p[0]
+                p = p[1:]
+            p = p.split(';')
+        else:
+            p = ''
+        # Process parameters
+        n = max(len(p), len(d))
+        o = []
+        for i in range(n):
+            value = 0
+            value_def = False
+            if i < len(p):
+                value = prefix + p[i]
+                value_def = True
+                if to_int:
+                    try:
+                        value = int(value)
+                    except ValueError:
+                        value = 0
+                        value_def = False
+            if (not value_def) and i < len(d):
+                value = d[i]
+            o.append(value)
+        return o
+
+    # Sequences that only change the state of the parser
+    def _esc_CSI(self):
+        # CSI start sequence
+        self._vt100_parse_reset('csi')
+
+    def _esc_DCS(self):
+        # Device control string
+        self._vt100_parse_reset('str')
+
+    def _esc_SOS(self):
+        # Start of string
+        self._vt100_parse_reset('str')
+
+    def _esc_OSC(self):
+        # Operating system command
+        self._vt100_parse_reset('str')
+
+    def _esc_PM(self):
+        # Privacy message
+        self._vt100_parse_reset('str')
+
+    def _esc_APC(self):
+        # Application program command
+        self._vt100_parse_reset('str')
+
+
+class _Screen(_Parser):
     """The state of the terminal, such as its cells, cursor, modes, and scrollback.
 
     It also has the handlers of the control sequences that change this state. Terminal adds
@@ -65,15 +281,8 @@ class _Screen:
     # The second cell of a wide character. Programs cannot write this character.
     WIDE_TAIL = 0
 
-    # Longer sequences are discarded
-    MAX_SEQUENCE_LENGTH = 256
-
-    # CSI sequences starting with one of these prefixes have a private meaning. Only
-    # the functions listed here support them.
-    CSI_PRIVATE_PREFIXES = ('<', '=', '?')
-    CSI_PRIVATE_FUNCTIONS = ('h', 'l', 'n', 'c')
-
     def __init__(self, w, h, history_lines=1000, keep_text_on_resize=True):
+        super().__init__()
         self.w = w
         self.h = h
         # If this is off, set_size() clears the screens. It can be changed at any time.
@@ -211,11 +420,6 @@ class _Screen:
             'k':'\x1b[23~',
             'l':'\x1b[24~',
         }
-        # UTF-8 decoder. A reset must not touch it: the rest of the chunk is
-        # already decoded and may end inside a character.
-        self.utf8_units_count = 0
-        self.utf8_units_received = 0
-        self.utf8_char = 0
         # Replies for the host. A reset must not discard replies that are waiting.
         self.vt100_out = ""
         # Rows that left the top of the main screen, as returned by _peek(). A reset must
@@ -249,11 +453,8 @@ class _Screen:
         self.vt100_keyfilter_escape = False
         # Last char
         self.vt100_lastchar = 0
-        # Control sequences
-        self.vt100_parse_len = 0
-        self.vt100_parse_state = ""
-        self.vt100_parse_func = ""
-        self.vt100_parse_param = ""
+        # A sequence that caused this reset ends here
+        self._vt100_parse_reset()
         if self.vt100_mode_alt_screen:
             logger.debug("Switched to the main screen")
         # A soft reset keeps the current screen, so it must not change this mode
@@ -321,38 +522,6 @@ class _Screen:
         self.scroll_area_y1 = self.h
         # Tab stops
         self.tab_stops = list(range(0, self.w, 8))
-
-    # UTF-8 functions
-    def _utf8_decode(self, d):
-        o = ''
-        for char in d:
-            #char = ord(c)
-            if self.utf8_units_count:
-                if (char & 0xc0) == 0x80:
-                    self.utf8_char = (self.utf8_char << 6) | (char & 0x3f)
-                    self.utf8_units_received += 1
-                    if self.utf8_units_count == self.utf8_units_received:
-                        if self.utf8_char <= sys.maxunicode:
-                            o += chr(self.utf8_char)
-                        self.utf8_units_count = self.utf8_units_received = 0
-                    continue
-                # Interrupted sequence: report it, then process this byte normally
-                o += '?'
-                self.utf8_units_count = self.utf8_units_received = 0
-            if (char & 0x80) == 0x00:
-                o += chr(char)
-            elif (char & 0xe0) == 0xc0:
-                self.utf8_units_count = 1
-                self.utf8_char = char & 0x1f
-            elif (char & 0xf0) == 0xe0:
-                self.utf8_units_count = 2
-                self.utf8_char = char & 0x0f
-            elif (char & 0xf8) == 0xf0:
-                self.utf8_units_count = 3
-                self.utf8_char = char & 0x07
-            else:
-                o += '?'
-        return o
 
     @staticmethod
     def _is_wide(char: int) -> bool:
@@ -717,6 +886,17 @@ class _Screen:
         self.cx = x if x <= self.w else self.w - 1
         self._cursor_set_y(y)
 
+    # Methods that the parser calls
+    def _dispatch_esc(self, func: str) -> None:
+        handler = self.vt100_esc.get(func)
+        if handler:
+            handler()
+
+    def _dispatch_csi(self, func: str, params: str) -> None:
+        handler = self.vt100_csi.get(func)
+        if handler:
+            handler(params)
+
     # Dumb terminal
     def _ctrl_BS(self):
         if self.cx > 0:
@@ -748,18 +928,19 @@ class _Screen:
     def _ctrl_CR(self):
         self._cursor_set_x(0)
 
-    def _dumb_write(self, char):
-        if char < 32:
-            if char == 8:
-                self._ctrl_BS()
-            elif char == 9:
-                self._ctrl_HT()
-            elif char >= 10 and char <= 12:
-                self._ctrl_LF()
-            elif char == 13:
-                self._ctrl_CR()
-            return True
-        return False
+    def _execute(self, char: int) -> None:
+        if char == 8:
+            self._ctrl_BS()
+        elif char == 9:
+            self._ctrl_HT()
+        elif char >= 10 and char <= 12:
+            self._ctrl_LF()
+        elif char == 13:
+            self._ctrl_CR()
+        elif char == 14:
+            self._ctrl_SO()
+        elif char == 15:
+            self._ctrl_SI()
 
     def _wrap(self):
         """Continue the line on the next row, and mark this row."""
@@ -773,7 +954,7 @@ class _Screen:
         else:
             self._cursor_down()
 
-    def _dumb_echo(self, char):
+    def _print(self, char: int) -> None:
         width = 2 if self._is_wide(char) else 1
         # Check right bound
         if self.cx + width > self.w:
@@ -943,10 +1124,6 @@ class _Screen:
         # Shift in
         self._vt100_charset_set(0)
 
-    def _esc_CSI(self):
-        # CSI start sequence
-        self._vt100_parse_reset('csi')
-
     def _esc_DECALN(self):
         # Screen alignment display
         self._fill(0, 0, self.h, self.w, 0x45, constants.DEFAULTSGR)
@@ -1040,14 +1217,6 @@ class _Screen:
         # Single-shift three
         self.vt100_charset_is_single_shift = True
 
-    def _esc_DCS(self):
-        # Device control string
-        self._vt100_parse_reset('str')
-
-    def _esc_SOS(self):
-        # Start of string
-        self._vt100_parse_reset('str')
-
     def _esc_DECID(self):
         # Identify terminal
         self._csi_DA('0')
@@ -1055,18 +1224,6 @@ class _Screen:
     def _esc_ST(self):
         # String terminator
         pass
-
-    def _esc_OSC(self):
-        # Operating system command
-        self._vt100_parse_reset('str')
-
-    def _esc_PM(self):
-        # Privacy message
-        self._vt100_parse_reset('str')
-
-    def _esc_APC(self):
-        # Application program command
-        self._vt100_parse_reset('str')
 
     def _csi_ICH(self, p):
         # Insert character
@@ -1214,7 +1371,7 @@ class _Screen:
             return
         n = min(2000, max(1, p[0]))
         while n:
-            self._dumb_echo(self.vt100_lastchar)
+            self._print(self.vt100_lastchar)
             n -= 1
         self.vt100_lastchar = 0
 
@@ -1407,119 +1564,6 @@ class _Screen:
         # Soft terminal reset
         self._reset_soft()
 
-    # VT100 Parser
-    def _vt100_parse_params(self, p, d, to_int = True):
-        # Process parameters (params p with defaults d)
-        # Add prefix to all parameters
-        prefix = ''
-        if len(p) > 0:
-            if p[0] >= '<' and p[0] <= '?':
-                prefix = p[0]
-                p = p[1:]
-            p = p.split(';')
-        else:
-            p = ''
-        # Process parameters
-        n = max(len(p), len(d))
-        o = []
-        for i in range(n):
-            value = 0
-            value_def = False
-            if i < len(p):
-                value = prefix + p[i]
-                value_def = True
-                if to_int:
-                    try:
-                        value = int(value)
-                    except ValueError:
-                        value = 0
-                        value_def = False
-            if (not value_def) and i < len(d):
-                value = d[i]
-            o.append(value)
-        return o
-
-    def _vt100_parse_reset(self, vt100_parse_state = ""):
-        self.vt100_parse_state = vt100_parse_state
-        self.vt100_parse_len = 0
-        self.vt100_parse_func = ""
-        self.vt100_parse_param = ""
-
-    def _vt100_parse_process(self):
-        if self.vt100_parse_state == 'esc':
-            # ESC mode
-            f = self.vt100_parse_func
-            try:
-                self.vt100_esc[f]()
-            except KeyError:
-                pass
-            if self.vt100_parse_state == 'esc':
-                self._vt100_parse_reset()
-        else:
-            # CSI mode
-            f = self.vt100_parse_func
-            p = self.vt100_parse_param
-            if p.startswith(self.CSI_PRIVATE_PREFIXES) and f not in self.CSI_PRIVATE_FUNCTIONS:
-                logger.debug("Ignored private sequence: CSI %s", f)
-            else:
-                try:
-                    self.vt100_csi[f](p)
-                except KeyError:
-                    pass
-            if self.vt100_parse_state == 'csi':
-                self._vt100_parse_reset()
-
-    def _vt100_write(self, char):
-        if char < 32:
-            if char == 27:
-                self._vt100_parse_reset('esc')
-                return True
-            elif char == 14:
-                self._ctrl_SO()
-            elif char == 15:
-                self._ctrl_SI()
-        elif (char & 0xffe0) == 0x0080:
-            self._vt100_parse_reset('esc')
-            self.vt100_parse_func = chr(char - 0x40)
-            self._vt100_parse_process()
-            return True
-
-        if self.vt100_parse_state:
-            if self.vt100_parse_state == 'str':
-                if char >= 32:
-                    return True
-                self._vt100_parse_reset()
-            else:
-                if char < 32:
-                    if char == 24 or char == 26:
-                        self._vt100_parse_reset()
-                        return True
-                else:
-                    self.vt100_parse_len += 1
-                    if self.vt100_parse_len > self.MAX_SEQUENCE_LENGTH:
-                        # Discard the rest, through the final byte
-                        if self.vt100_parse_len == self.MAX_SEQUENCE_LENGTH + 1:
-                            logger.debug("Ignored a sequence over %d characters",
-                                         self.MAX_SEQUENCE_LENGTH)
-                        if char >= (0x40 if self.vt100_parse_state == 'csi' else 0x30):
-                            self._vt100_parse_reset()
-                        return True
-                    else:
-                        char_msb = char & 0xf0
-                        if char_msb == 0x20 or (char == 0x3e and self.vt100_parse_state == 'csi'):
-                            # Intermediate bytes (added to function)
-                            self.vt100_parse_func += chr(char)
-                        elif char_msb == 0x30 and self.vt100_parse_state == 'csi':
-                            # Parameter byte
-                            self.vt100_parse_param += chr(char)
-                        else:
-                            # Function byte
-                            self.vt100_parse_func += chr(char)
-                            self._vt100_parse_process()
-                        return True
-        self.vt100_lastchar = char
-        return False
-
 
 class Terminal(_Screen):
     """A terminal without a user interface.
@@ -1583,14 +1627,7 @@ class Terminal(_Screen):
         return self._utf8_encode(d)
 
     def write(self, d: bytes) -> bool:
-        text = self._utf8_decode(d)
-        for c in text:
-            char = ord(c)
-            if self._vt100_write(char):
-                continue
-            if self._dumb_write(char):
-                continue
-            self._dumb_echo(char)
+        self._feed(d)
         return True
 
     def pipe(self, d: str) -> bytes:
