@@ -96,6 +96,12 @@ class _Parser:
         """Process output of the program. It can end inside a character or a sequence."""
         for c in self._utf8_decode(data):
             char = ord(c)
+            # Most output is text. _vt100_write() would do the same for it, but the additional
+            # call takes time.
+            if char >= 32 and not self.vt100_parse_state and not 0x80 <= char < 0xa0:
+                self.vt100_lastchar = char
+                self._print(char)
+                continue
             if self._vt100_write(char):
                 continue
             if char < 32:

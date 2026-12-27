@@ -152,6 +152,15 @@ def test_errors_in_handlers_are_not_hidden(screen, monkeypatch, table, func, seq
         screen._feed(sequence)
 
 
+@pytest.mark.parametrize('data, expected', [
+    (b'a\x1b[3b', 'aaaa  '),
+    ('\u6f22\x1b[b'.encode(), '\u6f22_\u6f22_  '),
+])
+def test_repeating_the_last_character(screen, data, expected):
+    screen._feed(data)
+    assert row_text(screen, 0) == expected
+
+
 @pytest.mark.parametrize('sequence', [b'\x1b[1y', b'\x1b[ q', b'\x1by', b'\x1b(y'])
 def test_unknown_sequences_are_ignored(screen, sequence):
     screen._feed(sequence + b'ok')

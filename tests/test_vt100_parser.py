@@ -123,6 +123,13 @@ def test_length_of_sequences(parse, caplog, length, expected):
     assert len(caplog.records) == (length > _Parser.MAX_SEQUENCE_LENGTH)
 
 
+@pytest.mark.parametrize('data', [b'ab', b'ab\x1b[1m', b'ab\x1b]0;title\x1b\\'])
+def test_last_character_is_kept_for_repeating(data):
+    parser = Recorder()
+    parser._feed(data)
+    assert parser.vt100_lastchar == ord('b')
+
+
 @pytest.mark.parametrize('params, defaults, expected', [
     ('', [1], [1]),
     ('5', [1], [5]),
