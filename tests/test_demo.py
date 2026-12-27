@@ -201,6 +201,20 @@ def test_window_icon(tabs):
     assert image.pixelColor(32, 8).getRgb() == (0, 0, 0, 255)
 
 
+def test_desktop_shows_the_window_icon():
+    # Without its own ID, Qt uses the name of the executable, such as "python3". Desktops
+    # then show the icon of any program that is registered with that name.
+    code = '''
+import sys
+sys.path.insert(0, sys.argv[1])
+import demo
+print(demo.create_application(["demo.py"]).desktopFileName())
+'''
+    output = subprocess.run([sys.executable, '-c', code, str(ROOT)], capture_output=True,
+                            text=True, check=True).stdout
+    assert output == 'aqterm-demo\n'
+
+
 def test_session_modules_are_imported_only_when_used():
     # Windows has no local shells, and a local shell needs no SSH library
     code = '''

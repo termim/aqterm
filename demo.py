@@ -165,6 +165,9 @@ def parse_args():
 
 
 def create_application(argv):
+    # Without its own ID, Qt uses the name of the executable, such as "python3". The task
+    # manager can then show the icon of another program that uses this name.
+    QtGui.QGuiApplication.setDesktopFileName("aqterm-demo")
     return QtWidgets.QApplication(argv)
 
 
