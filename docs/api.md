@@ -1,4 +1,4 @@
-[← Getting Started](getting-started.md) · [Back to README](../README.rst) · [Terminal Support →](terminal-support.md)
+[← Getting Started](getting-started.md) · [Back to README](../README.md) · [Terminal Support →](terminal-support.md)
 
 # API and Shortcuts
 

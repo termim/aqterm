@@ -1,4 +1,4 @@
-[← Terminal Support](terminal-support.md) · [Back to README](../README.rst)
+[← Terminal Support](terminal-support.md) · [Back to README](../README.md)
 
 # Architecture
 

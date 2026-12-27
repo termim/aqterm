@@ -1,4 +1,4 @@
-[← API and Shortcuts](api.md) · [Back to README](../README.rst) · [Architecture →](architecture.md)
+[← API and Shortcuts](api.md) · [Back to README](../README.md) · [Architecture →](architecture.md)
 
 # Terminal Support
 

@@ -1,4 +1,4 @@
-[Back to README](../README.rst) · [API and shortcuts →](api.md)
+[Back to README](../README.md) · [API and shortcuts →](api.md)
 
 # Getting Started
 
