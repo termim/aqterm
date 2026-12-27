@@ -115,6 +115,25 @@ The tests are in `tests/`. They need no display and no SSH setup. GitHub Actions
 the package, checks that it imports, and runs mypy and the tests on every push to `main`
 and on every pull request.
 
+## Making a release
+
+1. Set the new version in `pyproject.toml`. It needs three numbers, such as `1.0.1`.
+2. Commit it and push `main`. Wait until the CI workflow passes on GitHub.
+3. Tag this commit with `v` and the version, and push the tag:
+
+   ```sh
+   git tag v1.0.1
+   git push origin v1.0.1
+   ```
+
+GitHub runs the tests again, publishes the package to PyPI, and then creates a GitHub
+release with the commits since the previous version. Nothing is published if a test fails
+or if the tag does not match the version. PyPI never accepts the same version twice, so a
+published mistake needs a new version.
+
+If only the GitHub release fails, use "Re-run failed jobs" on the page of the run. Running
+all jobs again fails at the upload, because PyPI already has the files.
+
 ## See Also
 
 - [Terminal support](terminal-support.md): supported sequences and known limitations
