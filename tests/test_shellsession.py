@@ -226,7 +226,7 @@ def test_hangup_works_if_the_application_ignores_it(start, ignored_signals):
 def exit_check(request, monkeypatch):
     """Notice the exit with and without a notification from the system."""
     if request.param == 'polled':
-        def pidfd_open(pid):
+        def pidfd_open(pid, flags=0):
             raise PermissionError('not allowed in this sandbox')
         monkeypatch.setattr(os, 'pidfd_open', pidfd_open, raising=False)
     elif not hasattr(os, 'pidfd_open'):
