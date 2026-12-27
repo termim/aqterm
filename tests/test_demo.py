@@ -240,7 +240,7 @@ class ClosingSession(FakeSession):
 def tabs(qapp, demo, created):
     async def open_tabs(tabs):
         for _ in range(3):
-            await tabs.createNewTerminal()
+            await tabs.open_terminal()
 
     window = demo.MainWindow(ssh_host='test')
     window.show()

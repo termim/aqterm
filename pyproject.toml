@@ -23,7 +23,7 @@ classifiers = [
 requires-python = '>= 3.10'
 dependencies    = [
     'asyncssh',
-    'qasync',
+    'qasync >= 0.29.1',
     'qtpy',
     'PyQt6',
     'typing_extensions >= 4.0.0',

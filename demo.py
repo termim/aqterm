@@ -129,6 +129,10 @@ class TabbedTerminal(QtWidgets.QTabWidget):
 
     @asyncSlot()
     async def createNewTerminal(self):
+        await self.open_terminal()
+
+
+    async def open_terminal(self):
         """
         Create session
         """
@@ -200,7 +204,8 @@ def main():
             logger.debug("This platform does not support signal handlers")
         # The user may close the demo before the connection is ready, so do not wait for it.
         # Wait only for the event: after quit(), qasync processes Qt events just once more.
-        connecting = win.terminals.createNewTerminal()
+        # A slot does not return its task since qasync 0.29, so call the coroutine directly.
+        connecting = asyncio.ensure_future(win.terminals.open_terminal())
         connecting.add_done_callback(on_connected)
         await app_close_event.wait()
         if connecting.done():
