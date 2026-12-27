@@ -96,18 +96,14 @@ class _Parser:
         """Process output of the program. It can end inside a character or a sequence."""
         for c in self._utf8_decode(data):
             char = ord(c)
-            # Most output is text. _vt100_write() would do the same for it, but the additional
-            # call takes time.
+            # Most output is text. It does not need the state machine, and the additional call
+            # takes time.
             if char >= 32 and not self.vt100_parse_state and not 0x80 <= char < 0xa0:
                 self.vt100_lastchar = char
                 self._print(char)
-                continue
-            if self._vt100_write(char):
-                continue
-            if char < 32:
+            elif not self._vt100_write(char):
+                # Text never gets here, so this is a control character
                 self._execute(char)
-            else:
-                self._print(char)
 
     def _utf8_decode(self, d):
         o = ''
