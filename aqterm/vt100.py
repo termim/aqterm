@@ -45,20 +45,19 @@ def text_width(text: str) -> int:
     return len(text) if text.isascii() else len(text) + sum(map(is_wide, text))
 
 
-class Terminal(object):
+class _Screen:
+    """The state of the terminal, such as its cells, cursor, modes, and scrollback.
+
+    It also has the handlers of the control sequences that change this state. Terminal adds
+    the public methods. Nothing in this class may call them.
+    """
+
     CHARACTERS = 0
     ATTRIBUTES = 1
-    DEFAULTATTR = constants.SGR39 | constants.SGR49
-    # The attributes that dump() returns as flags
-    FLAGS_MASK = ~(constants.BG_MASK | constants.FG_MASK | constants.TEXT_END)
 
     # The kinds of extended colors, and how many numbers follow: a palette color, or red,
     # green, and blue
     COLOR_SIZES = {5: 1, 2: 3}
-
-    # Limits for the number of columns and rows
-    MIN_SIZE = 2
-    MAX_SIZE = 1024
 
     # Each cell of the character array is one UTF-32 code unit
     CELL_ENCODING = 'utf-32-le' if sys.byteorder == 'little' else 'utf-32-be'
@@ -68,16 +67,6 @@ class Terminal(object):
 
     # Longer sequences are discarded
     MAX_SEQUENCE_LENGTH = 256
-
-    # Legacy mouse reports send 32 plus the column or row as one byte
-    LEGACY_MOUSE_LIMIT = 223
-    # With mode ?1005, they send it as a UTF-8 character of at most two bytes
-    UTF8_MOUSE_LIMIT = 2015
-
-    # Characters that paste() removes: control characters except tab, line feed, and carriage
-    # return, because they could end the paste or run commands, and lone surrogates, which
-    # cannot be encoded
-    PASTE_REMOVED = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff]')
 
     # CSI sequences starting with one of these prefixes have a private meaning. Only
     # the functions listed here support them.
@@ -364,16 +353,6 @@ class Terminal(object):
             else:
                 o += '?'
         return o
-
-    def _utf8_encode(self, d):
-        try:
-            return d.encode(constants.ENCODING)
-        except UnicodeEncodeError:
-            # Only lone surrogates, such as half of an emoji, cannot be encoded
-            kept = d.encode(constants.ENCODING, 'ignore')
-            logger.debug("Dropped %d characters that cannot be encoded",
-                         len(d) - len(kept.decode(constants.ENCODING)))
-            return kept
 
     @staticmethod
     def _is_wide(char: int) -> bool:
@@ -1542,7 +1521,40 @@ class Terminal(object):
         return False
 
 
-    # External interface
+class Terminal(_Screen):
+    """A terminal without a user interface.
+
+    write() takes the output of the program, and dump() returns the screen. The methods for
+    keys, the mouse, and pasted text return the bytes that must be sent to the program.
+    """
+
+    # The attributes that dump() returns as flags
+    FLAGS_MASK = ~(constants.BG_MASK | constants.FG_MASK | constants.TEXT_END)
+
+    # Limits for the number of columns and rows
+    MIN_SIZE = 2
+    MAX_SIZE = 1024
+
+    # Legacy mouse reports send 32 plus the column or row as one byte
+    LEGACY_MOUSE_LIMIT = 223
+    # With mode ?1005, they send it as a UTF-8 character of at most two bytes
+    UTF8_MOUSE_LIMIT = 2015
+
+    # Characters that paste() removes: control characters except tab, line feed, and carriage
+    # return, because they could end the paste or run commands, and lone surrogates, which
+    # cannot be encoded
+    PASTE_REMOVED = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff]')
+
+    def _utf8_encode(self, d):
+        try:
+            return d.encode(constants.ENCODING)
+        except UnicodeEncodeError:
+            # Only lone surrogates, such as half of an emoji, cannot be encoded
+            kept = d.encode(constants.ENCODING, 'ignore')
+            logger.debug("Dropped %d characters that cannot be encoded",
+                         len(d) - len(kept.decode(constants.ENCODING)))
+            return kept
+
     def set_size(self, w: int, h: int) -> bool:
         """Change the size. Return False if the size is not supported.
 

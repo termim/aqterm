@@ -62,6 +62,13 @@ def test_init(term):
     assert term.attr == constants.DEFAULTSGR
 
 
+def test_public_methods_are_the_documented_ones():
+    methods = {name for name in dir(Terminal)
+               if not name.startswith('_') and callable(getattr(Terminal, name))}
+    assert methods == {'write', 'read', 'dump', 'history', 'take_history', 'set_size', 'pipe',
+                       'special_key', 'mouse_report', 'scroll_keys', 'paste'}
+
+
 def test_write_simple_text(term):
     term.write(b"hello")
     (cx, cy, scroll_up, scroll_down), screen = term.dump()
