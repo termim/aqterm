@@ -93,7 +93,7 @@ second.
 ## Adding an escape sequence
 
 1. Add a method to `Terminal`, such as `_csi_ECH`, named after the standard abbreviation.
-2. Register it in the `vt100_csi` or `vt100_esc` table.
+2. Register it in the `CSI_HANDLERS` or `ESC_HANDLERS` table.
 3. Handle missing parameters, and keep positions inside the screen.
 4. Add a test to `tests/test_vt100.py`.
 5. Update [Terminal support](terminal-support.md).

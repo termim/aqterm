@@ -2767,8 +2767,8 @@ cursor_key_modes = pytest.mark.parametrize('mode', [b'\x1b[?1l', b'\x1b[?1h'])
 
 
 def test_all_special_keys_are_tested(term):
-    assert MODIFIED_KEYS.keys() | {'Z', '~'} == term.vt100_keyfilter_ansikeys.keys()
-    assert MODIFIED_KEYS.keys() | {'Z', '~'} == term.vt100_keyfilter_appkeys.keys()
+    assert MODIFIED_KEYS.keys() | {'Z', '~'} == term.ANSI_KEYS.keys()
+    assert MODIFIED_KEYS.keys() | {'Z', '~'} == term.APPLICATION_KEYS.keys()
 
 
 @cursor_key_modes

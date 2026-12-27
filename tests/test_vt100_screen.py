@@ -139,14 +139,15 @@ def test_hard_reset_keeps_the_scrollback_and_replies(screen):
 
 
 @pytest.mark.parametrize('table, func, sequence', [
-    ('vt100_csi', 'm', b'\x1b[1m'),
-    ('vt100_esc', '7', b'\x1b7'),
+    ('CSI_HANDLERS', 'm', b'\x1b[1m'),
+    ('ESC_HANDLERS', '7', b'\x1b7'),
 ])
-def test_errors_in_handlers_are_not_hidden(screen, table, func, sequence):
+def test_errors_in_handlers_are_not_hidden(screen, monkeypatch, table, func, sequence):
     def fail(*args):
         raise KeyError('error in the handler')
 
-    getattr(screen, table)[func] = fail
+    # All screens share the tables
+    monkeypatch.setitem(getattr(_Screen, table), func, fail)
     with pytest.raises(KeyError, match='error in the handler'):
         screen._feed(sequence)
 

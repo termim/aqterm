@@ -281,145 +281,24 @@ class _Screen(_Parser):
     # The second cell of a wide character. Programs cannot write this character.
     WIDE_TAIL = 0
 
+    # The characters that replace 0x60 to 0x7f in the graphics character set
+    GRAPHIC_CHARACTERS = [
+        0x25ca, 0x2026, 0x2022, 0x3f,
+        0xb6, 0x3f, 0xb0, 0xb1,
+        0x3f, 0x3f, 0x2b, 0x2b,
+        0x2b, 0x2b, 0x2b, 0xaf,
+        0x2014, 0x2014, 0x2014, 0x5f,
+        0x2b, 0x2b, 0x2b, 0x2b,
+        0x7c, 0x2264, 0x2265, 0xb6,
+        0x2260, 0xa3, 0xb7, 0x7f
+    ]
+
     def __init__(self, w, h, history_lines=1000, keep_text_on_resize=True):
         super().__init__()
         self.w = w
         self.h = h
         # If this is off, set_size() clears the screens. It can be changed at any time.
         self.keep_text_on_resize = keep_text_on_resize
-        self.vt100_charset_graph = [
-            0x25ca, 0x2026, 0x2022, 0x3f,
-            0xb6, 0x3f, 0xb0, 0xb1,
-            0x3f, 0x3f, 0x2b, 0x2b,
-            0x2b, 0x2b, 0x2b, 0xaf,
-            0x2014, 0x2014, 0x2014, 0x5f,
-            0x2b, 0x2b, 0x2b, 0x2b,
-            0x7c, 0x2264, 0x2265, 0xb6,
-            0x2260, 0xa3, 0xb7, 0x7f
-        ]
-        self.vt100_esc = {
-            '#8':       self._esc_DECALN,
-            '(A':       self._esc_G0_0,
-            '(B':       self._esc_G0_1,
-            '(0':       self._esc_G0_2,
-            '(1':       self._esc_G0_3,
-            '(2':       self._esc_G0_4,
-            ')A':       self._esc_G1_0,
-            ')B':       self._esc_G1_1,
-            ')0':       self._esc_G1_2,
-            ')1':       self._esc_G1_3,
-            ')2':       self._esc_G1_4,
-            '7':        self._esc_DECSC,
-            '8':        self._esc_DECRC,
-            '=':        self._esc_DECKPAM,
-            '>':        self._esc_DECKPNM,
-            'D':        self._esc_IND,
-            'E':        self._esc_NEL,
-            'H':        self._esc_HTS,
-            'M':        self._esc_RI,
-            'N':        self._esc_SS2,
-            'O':        self._esc_SS3,
-            'P':        self._esc_DCS,
-            'X':        self._esc_SOS,
-            'Z':        self._esc_DECID,
-            '[':        self._esc_CSI,
-            '\\':       self._esc_ST,
-            ']':        self._esc_OSC,
-            '^':        self._esc_PM,
-            '_':        self._esc_APC,
-            'c':        self._reset_hard,
-        }
-        self.vt100_csi = {
-            '@':        self._csi_ICH,
-            'A':        self._csi_CUU,
-            'B':        self._csi_CUD,
-            'C':        self._csi_CUF,
-            'D':        self._csi_CUB,
-            'E':        self._csi_CNL,
-            'F':        self._csi_CPL,
-            'G':        self._csi_CHA,
-            'H':        self._csi_CUP,
-            'I':        self._csi_CHT,
-            'J':        self._csi_ED,
-            'K':        self._csi_EL,
-            'L':        self._csi_IL,
-            'M':        self._csi_DL,
-            'P':        self._csi_DCH,
-            'S':        self._csi_SU,
-            'T':        self._csi_SD,
-            'W':        self._csi_CTC,
-            'X':        self._csi_ECH,
-            'Z':        self._csi_CBT,
-            '`':        self._csi_HPA,
-            'a':        self._csi_HPR,
-            'b':        self._csi_REP,
-            'c':        self._csi_DA,
-            'd':        self._csi_VPA,
-            'e':        self._csi_VPR,
-            'f':        self._csi_HVP,
-            'g':        self._csi_TBC,
-            'h':        self._csi_SM,
-            'l':        self._csi_RM,
-            'm':        self._csi_SGR,
-            'n':        self._csi_DSR,
-            'r':        self._csi_DECSTBM,
-            's':        self._csi_SCP,
-            'u':        self._csi_RCP,
-            'x':        self._csi_DECREQTPARM,
-            '!p':       self._csi_DECSTR,
-        }
-        self.vt100_keyfilter_ansikeys = {
-            '~':'~',
-            'A':'\x1b[A',
-            'B':'\x1b[B',
-            'C':'\x1b[C',
-            'D':'\x1b[D',
-            'F':'\x1b[F',
-            'H':'\x1b[H',
-            'Z':'\x1b[Z',
-            '1':'\x1b[5~',
-            '2':'\x1b[6~',
-            '3':'\x1b[2~',
-            '4':'\x1b[3~',
-            'a':'\x1bOP',
-            'b':'\x1bOQ',
-            'c':'\x1bOR',
-            'd':'\x1bOS',
-            'e':'\x1b[15~',
-            'f':'\x1b[17~',
-            'g':'\x1b[18~',
-            'h':'\x1b[19~',
-            'i':'\x1b[20~',
-            'j':'\x1b[21~',
-            'k':'\x1b[23~',
-            'l':'\x1b[24~',
-        }
-        self.vt100_keyfilter_appkeys = {
-            '~':'~',
-            'A':'\x1bOA',
-            'B':'\x1bOB',
-            'C':'\x1bOC',
-            'D':'\x1bOD',
-            'F':'\x1bOF',
-            'H':'\x1bOH',
-            'Z':'\x1b[Z',
-            '1':'\x1b[5~',
-            '2':'\x1b[6~',
-            '3':'\x1b[2~',
-            '4':'\x1b[3~',
-            'a':'\x1bOP',
-            'b':'\x1bOQ',
-            'c':'\x1bOR',
-            'd':'\x1bOS',
-            'e':'\x1b[15~',
-            'f':'\x1b[17~',
-            'g':'\x1b[18~',
-            'h':'\x1b[19~',
-            'i':'\x1b[20~',
-            'j':'\x1b[21~',
-            'k':'\x1b[23~',
-            'l':'\x1b[24~',
-        }
         # Replies for the host. A reset must not discard replies that are waiting.
         self.vt100_out = ""
         # Rows that left the top of the main screen, as returned by _peek(). A reset must
@@ -888,14 +767,14 @@ class _Screen(_Parser):
 
     # Methods that the parser calls
     def _dispatch_esc(self, func: str) -> None:
-        handler = self.vt100_esc.get(func)
+        handler = self.ESC_HANDLERS.get(func)
         if handler:
-            handler()
+            handler(self)
 
     def _dispatch_csi(self, func: str, params: str) -> None:
-        handler = self.vt100_csi.get(func)
+        handler = self.CSI_HANDLERS.get(func)
         if handler:
-            handler(params)
+            handler(self, params)
 
     # Dumb terminal
     def _ctrl_BS(self):
@@ -970,7 +849,7 @@ class _Screen(_Parser):
             self.vt100_charset_is_single_shift = False
         elif self.vt100_charset_is_graphical and (char & 0xffe0) == 0x0060:
             # This only replaces narrow characters with narrow ones
-            char = self.vt100_charset_graph[char - 0x60]
+            char = self.GRAPHIC_CHARACTERS[char - 0x60]
         cells = [char, self.WIDE_TAIL] if width == 2 else [char]
         self._poke(self.cy, self.cx,
             array.array('i', cells),
@@ -1564,6 +1443,81 @@ class _Screen(_Parser):
         # Soft terminal reset
         self._reset_soft()
 
+    # The handlers of the sequences, by the characters after ESC. These tables must follow the
+    # methods, because they contain the functions.
+    ESC_HANDLERS = {
+        '#8':       _esc_DECALN,
+        '(A':       _esc_G0_0,
+        '(B':       _esc_G0_1,
+        '(0':       _esc_G0_2,
+        '(1':       _esc_G0_3,
+        '(2':       _esc_G0_4,
+        ')A':       _esc_G1_0,
+        ')B':       _esc_G1_1,
+        ')0':       _esc_G1_2,
+        ')1':       _esc_G1_3,
+        ')2':       _esc_G1_4,
+        '7':        _esc_DECSC,
+        '8':        _esc_DECRC,
+        '=':        _esc_DECKPAM,
+        '>':        _esc_DECKPNM,
+        'D':        _esc_IND,
+        'E':        _esc_NEL,
+        'H':        _esc_HTS,
+        'M':        _esc_RI,
+        'N':        _esc_SS2,
+        'O':        _esc_SS3,
+        'P':        _Parser._esc_DCS,
+        'X':        _Parser._esc_SOS,
+        'Z':        _esc_DECID,
+        '[':        _Parser._esc_CSI,
+        '\\':       _esc_ST,
+        ']':        _Parser._esc_OSC,
+        '^':        _Parser._esc_PM,
+        '_':        _Parser._esc_APC,
+        'c':        _reset_hard,
+    }
+    # The same for CSI, by the intermediate and the final characters
+    CSI_HANDLERS = {
+        '@':        _csi_ICH,
+        'A':        _csi_CUU,
+        'B':        _csi_CUD,
+        'C':        _csi_CUF,
+        'D':        _csi_CUB,
+        'E':        _csi_CNL,
+        'F':        _csi_CPL,
+        'G':        _csi_CHA,
+        'H':        _csi_CUP,
+        'I':        _csi_CHT,
+        'J':        _csi_ED,
+        'K':        _csi_EL,
+        'L':        _csi_IL,
+        'M':        _csi_DL,
+        'P':        _csi_DCH,
+        'S':        _csi_SU,
+        'T':        _csi_SD,
+        'W':        _csi_CTC,
+        'X':        _csi_ECH,
+        'Z':        _csi_CBT,
+        '`':        _csi_HPA,
+        'a':        _csi_HPR,
+        'b':        _csi_REP,
+        'c':        _csi_DA,
+        'd':        _csi_VPA,
+        'e':        _csi_VPR,
+        'f':        _csi_HVP,
+        'g':        _csi_TBC,
+        'h':        _csi_SM,
+        'l':        _csi_RM,
+        'm':        _csi_SGR,
+        'n':        _csi_DSR,
+        'r':        _csi_DECSTBM,
+        's':        _csi_SCP,
+        'u':        _csi_RCP,
+        'x':        _csi_DECREQTPARM,
+        '!p':       _csi_DECSTR,
+    }
+
 
 class Terminal(_Screen):
     """A terminal without a user interface.
@@ -1588,6 +1542,61 @@ class Terminal(_Screen):
     # return, because they could end the paste or run commands, and lone surrogates, which
     # cannot be encoded
     PASTE_REMOVED = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff]')
+
+    # The special keys, by the character that follows "~" in pipe()
+    ANSI_KEYS = {
+        '~':'~',
+        'A':'\x1b[A',
+        'B':'\x1b[B',
+        'C':'\x1b[C',
+        'D':'\x1b[D',
+        'F':'\x1b[F',
+        'H':'\x1b[H',
+        'Z':'\x1b[Z',
+        '1':'\x1b[5~',
+        '2':'\x1b[6~',
+        '3':'\x1b[2~',
+        '4':'\x1b[3~',
+        'a':'\x1bOP',
+        'b':'\x1bOQ',
+        'c':'\x1bOR',
+        'd':'\x1bOS',
+        'e':'\x1b[15~',
+        'f':'\x1b[17~',
+        'g':'\x1b[18~',
+        'h':'\x1b[19~',
+        'i':'\x1b[20~',
+        'j':'\x1b[21~',
+        'k':'\x1b[23~',
+        'l':'\x1b[24~',
+    }
+    # The same if the program turned on application cursor keys
+    APPLICATION_KEYS = {
+        '~':'~',
+        'A':'\x1bOA',
+        'B':'\x1bOB',
+        'C':'\x1bOC',
+        'D':'\x1bOD',
+        'F':'\x1bOF',
+        'H':'\x1bOH',
+        'Z':'\x1b[Z',
+        '1':'\x1b[5~',
+        '2':'\x1b[6~',
+        '3':'\x1b[2~',
+        '4':'\x1b[3~',
+        'a':'\x1bOP',
+        'b':'\x1bOQ',
+        'c':'\x1bOR',
+        'd':'\x1bOS',
+        'e':'\x1b[15~',
+        'f':'\x1b[17~',
+        'g':'\x1b[18~',
+        'h':'\x1b[19~',
+        'i':'\x1b[20~',
+        'j':'\x1b[21~',
+        'k':'\x1b[23~',
+        'l':'\x1b[24~',
+    }
 
     def _utf8_encode(self, d):
         try:
@@ -1638,9 +1647,9 @@ class Terminal(_Screen):
                 self.vt100_keyfilter_escape = False
                 try:
                     if self.vt100_mode_cursorkey:
-                        o += self.vt100_keyfilter_appkeys[c]
+                        o += self.APPLICATION_KEYS[c]
                     else:
-                        o += self.vt100_keyfilter_ansikeys[c]
+                        o += self.ANSI_KEYS[c]
                 except KeyError:
                     pass
             elif c == '~':
@@ -1665,8 +1674,8 @@ class Terminal(_Screen):
         The result is empty if the code is unknown. Send it as is: pipe() would change it.
         """
         # Not pipe(), because it may still wait for the rest of a special key code
-        keys = (self.vt100_keyfilter_appkeys if self.vt100_mode_cursorkey
-                else self.vt100_keyfilter_ansikeys)
+        keys = (self.APPLICATION_KEYS if self.vt100_mode_cursorkey
+                else self.ANSI_KEYS)
         if code == '~' or code not in keys:
             logger.debug("Ignored an unknown special key")
             return b''
@@ -1674,7 +1683,7 @@ class Terminal(_Screen):
             return self._utf8_encode(keys[code])
         # The sequence is ESC [ or ESC O, sometimes a number, and a final character. With
         # modifiers, it always starts with ESC [, also for application cursor keys.
-        sequence = self.vt100_keyfilter_ansikeys[code]
+        sequence = self.ANSI_KEYS[code]
         number = sequence[2:-1] or '1'
         return self._utf8_encode(f'\x1b[{number};{1 + modifiers}{sequence[-1]}')
 
@@ -1735,8 +1744,8 @@ class Terminal(_Screen):
         if not (self.vt100_mode_alt_screen and self.vt100_mode_alternate_scroll):
             return b''
         # Not pipe(), because it may still wait for the rest of a special key code
-        keys = (self.vt100_keyfilter_appkeys if self.vt100_mode_cursorkey
-                else self.vt100_keyfilter_ansikeys)
+        keys = (self.APPLICATION_KEYS if self.vt100_mode_cursorkey
+                else self.ANSI_KEYS)
         return self._utf8_encode(keys['A' if lines < 0 else 'B'] * abs(lines))
 
     def paste(self, text: str) -> bytes:
