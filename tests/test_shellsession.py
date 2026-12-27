@@ -729,7 +729,9 @@ def test_wheel_scrolls_less(start, monkeypatch, tmp_path):
     monkeypatch.delenv('XDG_CONFIG_HOME', raising=False)
     path = tmp_path / 'lines.txt'
     path.write_text(''.join(f'line {i}\n' for i in range(1, 501)))
-    window = WidgetWindow(start(['less', str(path)]).session)
+    # On a busy computer, less can read its size before it is held, and then paint too few lines
+    program = ['sh', '-c', 'sleep 0.1; exec less "$0"', str(path)]
+    window = WidgetWindow(start(program, term_size=None).session)
     try:
         for delta, first_line in [(0, 1), (-120, 4), (120, 1)]:
             pos = QtCore.QPointF(20, 20)
